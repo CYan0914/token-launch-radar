@@ -233,6 +233,28 @@
     return `<div class="bridge-item"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`;
   }
 
+  function compareCard(r) {
+    const meta = farmMeta(r);
+    return `<div class="compare-card"><h3>${esc(r.name)}</h3><div class="sub">${esc(r.category || 'Other')} · ${esc(r.chains.slice(0, 3).join(', ') || 'network not listed')}</div><div class="big">${money(r.implied_value_usd)}</div>
+      <div class="compare-line"><span>TVL</span><strong>${money(r.tvl_usd)}</strong></div>
+      <div class="compare-line"><span>7-day growth</span><strong>${r.change_7d === null ? '—' : `${r.change_7d > 0 ? '+' : ''}${r.change_7d.toFixed(1)}%`}</strong></div>
+      <div class="compare-line"><span>Age without token</span><strong>${age(r.age_days)}</strong></div>
+      <div class="compare-line"><span>Confidence</span><strong>${r.confidence}/100</strong></div>
+      <div class="compare-line"><span>Test capital</span><strong>${esc(meta.cap)}</strong></div>
+      <div class="compare-line"><span>Attention</span><strong>${esc(meta.verdict)}</strong></div>
+    </div>`;
+  }
+
+  function openCompare(rows) {
+    if (rows.length < 2) return;
+    $('detailContent').innerHTML = `<div class="detail-inner"><div class="detail-rank">Side by side</div><h2 class="detail-title">Compare two radars</h2><div class="compare-grid">${compareCard(rows[0])}${compareCard(rows[1])}</div><p class="compare-note">Both values are recomputed by the same dashboard function from the sealed snapshot's TVL, peer multiple, momentum, maturity and chain reach. Test capital and attention are planning aids, not return forecasts.</p></div>`;
+    $('drawerBackdrop').hidden = false;
+    $('detailDrawer').classList.add('open');
+    $('detailDrawer').setAttribute('aria-hidden', 'false');
+    document.body.style.overflow = 'hidden';
+    $('closeDrawer').focus();
+  }
+
   function openDetail(slug) {
     const r = D.rows.find((x) => x.slug === slug);
     if (!r) return;
@@ -334,6 +356,7 @@
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   });
+  $('compareTop').addEventListener('click', () => openCompare(filteredRows().slice(0, 2)));
   ['sbGrowth', 'sbMaturity', 'sbScale'].forEach((id) => $(id).addEventListener('input', renderSandbox));
   $('sbReset').addEventListener('click', () => {
     $('sbGrowth').value = String(D.model.growth_weight);

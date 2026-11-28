@@ -243,6 +243,14 @@ h1 { margin: 0; font-family: "Trebuchet MS", "Segoe UI", sans-serif; font-size: 
 .farm-summary strong { display: block; margin-top: 2px; font-size: 12px; }
 .farm-verdict { display: inline-block; margin-bottom: 12px; padding: 4px 8px; border-radius: 6px; background: var(--mint-soft); color: var(--mint); font-size: 10px; font-weight: 700; }
 .farm-verdict.watch { background: var(--amber-soft); color: var(--amber); }
+.compare-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 22px; }
+.compare-card { padding: 13px; border: 1px solid var(--line); border-radius: 10px; background: #fafbfd; }
+.compare-card h3 { margin: 0 0 3px; font-size: 17px; line-height: 1.15; }
+.compare-card .sub { color: var(--muted); font-size: 10px; margin-bottom: 10px; }
+.compare-card .big { color: var(--cobalt); font-family: "Trebuchet MS", sans-serif; font-size: 25px; letter-spacing: -0.8px; margin-bottom: 10px; }
+.compare-line { display: flex; justify-content: space-between; gap: 8px; padding: 5px 0; border-top: 1px solid #e8edf4; color: var(--muted); font-size: 10px; }
+.compare-line strong { color: var(--ink); font-size: 10px; text-align: right; }
+.compare-note { margin-top: 15px; color: var(--muted); font-size: 10px; line-height: 1.5; }
 
 @media (max-width: 1120px) {
   .workspace { padding-left: 22px; padding-right: 22px; }
