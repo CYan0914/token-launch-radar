@@ -192,6 +192,12 @@ h1 { margin: 0; font-family: "Trebuchet MS", "Segoe UI", sans-serif; font-size: 
 .protocol-name { font-weight: 700; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .protocol-meta { margin-top: 2px; color: #6f7f91; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .watch-tag { display: inline-block; margin-left: 5px; padding: 1px 5px; border-radius: 4px; background: var(--amber-soft); color: var(--amber); font-size: 8px; font-weight: 700; vertical-align: 1px; }
+.watch-tag.pinned { background: var(--cobalt-soft); color: var(--cobalt); }
+.pin-detail { margin-left: auto; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--cobalt); font-size: 10px; font-weight: 700; }
+.detail-tabs { display: flex; gap: 4px; margin: 0 0 14px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.detail-tab { padding: 5px 9px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--muted); font-size: 10px; }
+.detail-tab:hover { color: var(--cobalt); }
+.detail-tab.active { border-color: var(--line); background: #fff; color: var(--ink); }
 .growth-positive { color: var(--mint); font-weight: 600; }
 .growth-negative { color: var(--coral); font-weight: 600; }
 .growth-flat { color: var(--faint); }

@@ -6,7 +6,9 @@
     return;
   }
 
-  const state = { mode: 'pre', category: 'All', chain: 'All', minTvl: 0, watchOnly: false, search: '', sort: 'value', dir: -1 };
+  const state = { mode: 'pre', category: 'All', chain: 'All', minTvl: 0, watchOnly: false, search: '', sort: 'value', dir: -1, pins: new Set() };
+  try { state.pins = new Set(JSON.parse(localStorage.getItem('radar-pins') || '[]')); } catch {}
+  const savePins = () => { try { localStorage.setItem('radar-pins', JSON.stringify([...state.pins])); } catch {} };
   const $ = (id) => document.getElementById(id);
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const num = (v) => Number.isFinite(v) ? v : 0;
@@ -194,10 +196,11 @@
   function rowHtml(r) {
     const rankClass = r.rank <= 3 ? ' top' : '';
     const watch = r.watchlist ? '<span class="watch-tag">watch</span>' : '';
+    const pinned = state.pins.has(r.slug) ? '<span class="watch-tag pinned">★ pinned</span>' : '';
     const conf = r.confidence === null ? '—' : `<div class="confidence-wrap"><span class="confidence-bar"><i style="width:${r.confidence}%"></i></span><span class="confidence-value">${r.confidence}</span></div>`;
     return `<tr data-slug="${esc(r.slug)}" tabindex="0" aria-label="Open ${esc(r.name)} detail">
       <td class="rank-col"><span class="rank-number${rankClass}">${r.rank}</span></td>
-      <td><div class="protocol-cell"><span class="protocol-avatar">${esc(initials(r.name))}</span><div style="min-width:0"><div class="protocol-name">${esc(r.name)}${watch}</div><div class="protocol-meta">${esc(r.category || 'Other')} · ${esc(r.chains.slice(0, 2).join(', ') || 'Network not listed')}</div></div></div></td>
+      <td><div class="protocol-cell"><span class="protocol-avatar">${esc(initials(r.name))}</span><div style="min-width:0"><div class="protocol-name">${esc(r.name)}${watch}${pinned}</div><div class="protocol-meta">${esc(r.category || 'Other')} · ${esc(r.chains.slice(0, 2).join(', ') || 'Network not listed')}</div></div></div></td>
       <td class="number">${money(r.tvl_usd)}</td>
       <td class="number">${pct(r.change_7d)}</td>
       <td class="number">${age(r.age_days)}</td>
@@ -211,7 +214,8 @@
     const rows = filteredRows();
     $('boardBody').innerHTML = rows.map(rowHtml).join('');
     $('emptyState').hidden = rows.length > 0;
-    $('resultCount').textContent = `${rows.length.toLocaleString('en-US')} ${state.mode === 'pre' ? 'candidates' : 'live protocols'} · sorted by ${$('sort').selectedOptions[0].textContent.toLowerCase()}`;
+    const sortLabels = { value: 'implied value', tvl: 'TVL', growth: '7-day growth', confidence: 'confidence', age: 'age', name: 'protocol name' };
+    $('resultCount').textContent = `${rows.length.toLocaleString('en-US')} ${state.mode === 'pre' ? 'candidates' : 'live protocols'} · sorted by ${sortLabels[state.sort] || state.sort}`;
     document.querySelector('.board-toolbar h2').textContent = state.mode === 'pre' ? 'Pre-token protocols' : 'Live token market';
     document.querySelector('.value-col').textContent = state.mode === 'pre' ? 'Implied FDV' : 'Market cap';
     document.querySelector('.confidence-col').textContent = state.mode === 'pre' ? 'Confidence' : 'Status';
@@ -255,6 +259,19 @@
     $('closeDrawer').focus();
   }
 
+  function wireDetailControls(r) {
+    document.querySelectorAll('.detail-tab').forEach((button) => button.addEventListener('click', () => {
+      document.querySelectorAll('.detail-tab').forEach((b) => b.classList.toggle('active', b === button));
+      const tab = button.dataset.dtab;
+      document.querySelectorAll('#detailContent [data-pane]').forEach((pane) => { pane.hidden = tab !== 'all' && !pane.dataset.pane.split(' ').includes(tab); });
+    }));
+    const pin = $('pinDetail');
+    if (pin) pin.addEventListener('click', () => {
+      if (state.pins.has(r.slug)) state.pins.delete(r.slug); else state.pins.add(r.slug);
+      savePins(); pin.textContent = state.pins.has(r.slug) ? '★ Pinned' : '☆ Pin'; pin.setAttribute('aria-pressed', state.pins.has(r.slug) ? 'true' : 'false'); renderBoard();
+    });
+  }
+
   function openDetail(slug) {
     const r = D.rows.find((x) => x.slug === slug);
     if (!r) return;
@@ -267,8 +284,9 @@
       <div class="detail-sub">${esc(r.category || 'Other')} · ${esc(r.chains.join(', ') || 'Network not listed')}</div>
       <div class="detail-value">${money(r.implied_value_usd)}</div>
       <div class="detail-value-label">Implied fully diluted value</div>
-      <div class="detail-badges"><span class="badge conf">Confidence ${r.confidence}/100</span>${r.watchlist ? '<span class="badge watch">Watchlist</span>' : '<span class="badge">Below watchlist floor</span>'}<span class="badge">No token recorded</span></div>
-      <section class="detail-section">
+      <div class="detail-badges"><span class="badge conf">Confidence ${r.confidence}/100</span>${r.watchlist ? '<span class="badge watch">Watchlist</span>' : '<span class="badge">Below watchlist floor</span>'}<span class="badge">No token recorded</span><button id="pinDetail" class="pin-detail" aria-pressed="${state.pins.has(r.slug)}">${state.pins.has(r.slug) ? '★ Pinned' : '☆ Pin'}</button></div>
+      <div class="detail-tabs" role="tablist"><button class="detail-tab active" data-dtab="all">All</button><button class="detail-tab" data-dtab="overview">Overview</button><button class="detail-tab" data-dtab="model">Model</button><button class="detail-tab" data-dtab="farm">Farm</button></div>
+      <section class="detail-section" data-pane="overview model">
         <h3>Valuation bridge</h3>
         <div class="bridge">
           ${bridgeItem('TVL', money(r.tvl_usd))}
@@ -281,7 +299,7 @@
         <div class="bridge-equation">${money(r.tvl_usd)} × ${r.peer_multiple.toFixed(3)} × ${r.tvl_scale_multiplier.toFixed(3)} × ${r.growth_multiplier.toFixed(3)} × ${r.maturity_multiplier.toFixed(3)} × ${r.chain_multiplier.toFixed(3)} = ${money(r.implied_value_usd)}</div>
         <p class="bridge-note">${esc(peerText)}. Universe median ${D.global_multiple.toFixed(3)}×; category median ${r.category_multiple === null ? 'not available' : `${r.category_multiple.toFixed(3)}×`}. Sparse categories are pulled toward the universe median so one peer cannot set the whole rank.</p>
       </section>
-      <section class="detail-section">
+      <section class="detail-section" data-pane="overview">
         <h3>Snapshot signals</h3>
         <div class="metric-grid">
           <div class="metric"><span>7-day TVL change</span><strong>${r.change_7d === null ? 'Not reported' : `${r.change_7d > 0 ? '+' : ''}${r.change_7d.toFixed(2)}%`}</strong></div>
@@ -290,7 +308,7 @@
           <div class="metric"><span>Exact model value</span><strong>${fullMoney(r.implied_value_usd)}</strong></div>
         </div>
       </section>
-      <section class="detail-section">
+      <section class="detail-section" data-pane="farm">
         <h3>Farm plan</h3>
         <div class="farm-verdict${meta.verdict === 'Watch only' ? ' watch' : ''}">${esc(meta.verdict)} · test capital ${esc(meta.cap)} · ${esc(meta.hold)} day hold</div>
         <div class="farm-summary">
@@ -304,6 +322,7 @@
         <div class="risk-note"><strong>Risk check.</strong> The snapshot records no token for this protocol; it does not prove none exists. Verify official contracts, eligibility and reward rules before committing capital. No token or airdrop is guaranteed.</div>
       </section>
     </div>`;
+    wireDetailControls(r);
     $('drawerBackdrop').hidden = false;
     $('detailDrawer').classList.add('open');
     $('detailDrawer').setAttribute('aria-hidden', 'false');
