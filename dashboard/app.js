@@ -52,6 +52,7 @@
     return [low, high];
   };
   const rateOf = (r) => D.token_rates[r.category || 'Other'] ?? D.global_token_rate;
+  const countOf = (r) => D.token_counts[r.category || 'Other'] || { tokens: 0, total: 0 };
   const capitalRangeFor = (tvl) => tvl >= 1e9 ? '$150-$500' : tvl >= 1e8 ? '$100-$300' : '$50-$150';
   const gasCostFor = (chains) => {
     const first = String(chains[0] || '').toLowerCase();
@@ -268,7 +269,7 @@
       <div class="compare-line"><span>TVL</span><strong>${money(r.tvl_usd)}</strong></div>
       <div class="compare-line"><span>7-day growth</span><strong>${r.change_7d === null ? '—' : `${r.change_7d > 0 ? '+' : ''}${r.change_7d.toFixed(1)}%`}</strong></div>
       <div class="compare-line"><span>Age without token</span><strong>${age(r.age_days)}</strong></div>
-      <div class="compare-line"><span>Token base rate</span><strong>${Math.round(rateOf(r) * 100)}%</strong></div>
+      <div class="compare-line"><span>Token base rate</span><strong>${Math.round(rateOf(r) * 100)}% (${countOf(r).tokens}/${countOf(r).total})</strong></div>
       <div class="compare-line"><span>Confidence</span><strong>${r.confidence}/100</strong></div>
       <div class="compare-line"><span>Test capital</span><strong>${esc(meta.cap)}</strong></div>
       <div class="compare-line"><span>Attention</span><strong>${esc(meta.verdict)}</strong></div>
@@ -306,6 +307,8 @@
     const plan = planFor(r);
     const band = bandOf(r);
     const rate = Math.round(rateOf(r) * 100);
+    const count = countOf(r);
+    const rawRate = count.total === 0 ? 0 : Math.round((count.tokens / count.total) * 100);
     const catMultiple = r.category_multiple === null ? 'not available' : `${r.category_multiple.toFixed(2)}×`;
     $('detailContent').innerHTML = `<div class="detail-inner">
       <div class="detail-rank">Rank ${r.rank} of ${D.board_size}</div>
@@ -313,7 +316,7 @@
       <div class="detail-sub">${esc(r.category || 'Other')} · ${esc(r.chains.join(', ') || 'Network not listed')}</div>
       <div class="detail-value">${money(r.implied_value_usd)}</div>
       <div class="detail-value-label">Implied fully diluted value · 80% model band ${money(band[0])}–${money(band[1])}</div>
-      <div class="detail-badges"><span class="badge conf">Confidence ${r.confidence}/100</span>${r.watchlist ? '<span class="badge watch">Watchlist</span>' : '<span class="badge">Below watchlist floor</span>'}<span class="badge">No token recorded</span><span class="badge">Token base rate ${rate}%</span><button id="pinDetail" class="pin-detail" aria-pressed="${state.pins.has(r.slug)}">${state.pins.has(r.slug) ? '★ Pinned' : '☆ Pin'}</button></div>
+      <div class="detail-badges"><span class="badge conf">Confidence ${r.confidence}/100</span>${r.watchlist ? '<span class="badge watch">Watchlist</span>' : '<span class="badge">Below watchlist floor</span>'}<span class="badge">No token recorded</span><span class="badge">Token base rate ${rate}% · ${count.tokens}/${count.total}</span><button id="pinDetail" class="pin-detail" aria-pressed="${state.pins.has(r.slug)}">${state.pins.has(r.slug) ? '★ Pinned' : '☆ Pin'}</button></div>
       <div class="detail-tabs" role="tablist"><button class="detail-tab active" data-dtab="all">All</button><button class="detail-tab" data-dtab="overview">Overview</button><button class="detail-tab" data-dtab="model">Model</button><button class="detail-tab" data-dtab="farm">Farm</button></div>
       <section class="detail-section" data-pane="overview model">
         <h3>Valuation bridge</h3>
@@ -330,9 +333,9 @@
       </section>
       <section class="detail-section" data-pane="model">
         <h3>How the value was fitted</h3>
-        <p class="bridge-note">Five-fold cross-validation on ${D.validation.peers} token-bearing peers in ${D.validation.categories} categories: median miss ${D.validation.mdape_pct}% (a constant multiple misses ${D.validation.baseline_mdape_pct}%), rank correlation ${D.validation.rank_correlation}, and the P10–P90 band holds ${D.validation.coverage_pct}% of held-out peers.</p>
+        <p class="bridge-note">Five-fold cross-validation on ${D.validation.peers} token-bearing peers; the scale slope rests on the ${D.validation.categories} categories with two or more peers. Median miss ${D.validation.mdape_pct}% (a constant multiple misses ${D.validation.baseline_mdape_pct}%), rank correlation ${D.validation.rank_correlation}, and the P10–P90 band holds ${D.validation.coverage_pct}% of held-out peers.</p>
         <p class="bridge-note">Within a category, each 10× more TVL carries a ${(10 ** D.model.scale_elasticity).toFixed(2)}× multiple. That slope is fitted across peers, not assumed. Momentum, maturity and chain reach stay out of the value because they did not improve held-out error; they remain risk signals in confidence and the farm plan.</p>
-        <p class="bridge-note">Token base rate: ${rate}% of ${esc(r.category || 'Other')} records in this snapshot carry a token, against ${Math.round(D.global_token_rate * 100)}% universe-wide. This is a record rate, not a launch forecast.</p>
+        <p class="bridge-note">Token base rate: ${count.tokens} of ${count.total} ${esc(r.category || 'Other')} records carry a token (${rawRate}%). Shrunk toward the ${Math.round(D.global_token_rate * 100)}% universe rate, the estimate is ${rate}%. A record rate, not a launch forecast.</p>
       </section>
       <section class="detail-section" data-pane="overview">
         <h3>Snapshot signals</h3>

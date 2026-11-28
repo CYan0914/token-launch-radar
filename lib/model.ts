@@ -157,6 +157,7 @@ export interface RadarData {
   global_token_rate: number;
   category_stats: Record<string, CategoryStat>;
   token_rates: Record<string, number>;
+  token_counts: Record<string, { tokens: number; total: number }>;
   validation: Validation;
   audit: {
     ranked: number;
@@ -383,7 +384,7 @@ function crossValidate(peers: Peer[], model: ModelConstants): CrossCheck {
   };
 }
 
-function tokenRates(snapshot: Snapshot, model: ModelConstants): { global: number; rates: Record<string, number> } {
+function tokenRates(snapshot: Snapshot, model: ModelConstants): { global: number; rates: Record<string, number>; counts: Record<string, { tokens: number; total: number }> } {
   const total = new Map<string, number>();
   const withToken = new Map<string, number>();
   for (const p of snapshot.protocols) {
@@ -394,11 +395,13 @@ function tokenRates(snapshot: Snapshot, model: ModelConstants): { global: number
   const tokens = [...withToken.values()].reduce((a, b) => a + b, 0);
   const global = snapshot.protocols.length === 0 ? 0 : tokens / snapshot.protocols.length;
   const rates: Record<string, number> = {};
+  const counts: Record<string, { tokens: number; total: number }> = {};
   for (const [key, n] of total) {
     const t = withToken.get(key) ?? 0;
     rates[key] = (t + model.base_rate_prior * global) / (n + model.base_rate_prior);
+    counts[key] = { tokens: t, total: n };
   }
-  return { global, rates };
+  return { global, rates, counts };
 }
 
 function chainLabel(p: SnapshotProtocol): string {
@@ -603,6 +606,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     global_token_rate: rates.global,
     category_stats: categoryStats,
     token_rates: rates.rates,
+    token_counts: rates.counts,
     validation: {
       folds: model.folds,
       peers: peers.length,
