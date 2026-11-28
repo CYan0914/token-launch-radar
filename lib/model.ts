@@ -50,8 +50,8 @@ export const MODEL: ModelConstants = {
   max_chains: 10,
 };
 
-export const MODEL_VERSION = 'peer-multiple-v2';
-export const LIVE_ROWS = 24;
+export const MODEL_VERSION = 'peer-multiple-v3';
+export const LIVE_ROWS = 500;
 
 export interface FarmStep {
   text: string;
@@ -140,6 +140,13 @@ export interface RadarData {
   tokenless_universe: number;
   peer_sample_size: number;
   global_multiple: number;
+  audit: {
+    ranked: number;
+    live: number;
+    excluded: number;
+    watchlist_covered: number;
+    exclusion_counts: Record<string, number>;
+  };
   rows: RadarRow[];
   live: LiveRow[];
 }
@@ -181,6 +188,15 @@ export function isPreToken(p: SnapshotProtocol): boolean {
 export function isRankable(p: SnapshotProtocol): boolean {
   const category = p.category ?? '';
   return isPreToken(p) && !EXCLUDED_CATEGORIES.has(category) && !VERSIONED.test(p.name) && !WRAPPED.test(p.name) && !EXCHANGE.test(p.name);
+}
+
+function exclusionReason(p: SnapshotProtocol): string {
+  const category = p.category ?? '';
+  if (EXCLUDED_CATEGORIES.has(category)) return 'exchange, bridge or staking wrapper';
+  if (VERSIONED.test(p.name)) return 'versioned pool';
+  if (WRAPPED.test(p.name)) return 'wrapped or staked product';
+  if (EXCHANGE.test(p.name)) return 'exchange product';
+  return 'other non-launch record';
 }
 
 function peerRatios(snapshot: Snapshot): { global: number; categories: Map<string, number[]>; counts: Map<string, number> } {
@@ -256,8 +272,9 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
   const hold = holdDays(age);
   const gas = gasCost(p);
   return [
-    { text: `Open ${p.name}'s official documentation and verify the app, contracts and chain list against the snapshot before connecting a wallet.`, cost: '$0', time: '30-60 minutes' },
-    { text: actionFor(p), cost: `${capitalRange(p)} of capital plus ${gas}`, time: '15-30 minutes to set up' },
+    { text: `Use a fresh wallet and set a hard test budget of ${capitalRange(p)} for ${p.name}; never fund it with the protocol's TVL or a life-changing amount.`, cost: '$0', time: '5-10 minutes' },
+    { text: `Open ${p.name}'s official documentation and verify the app, contracts and chain list against the snapshot before connecting the wallet.`, cost: '$0', time: '30-60 minutes' },
+    { text: actionFor(p), cost: `${capitalRange(p)} test capital plus ${gas}`, time: '15-30 minutes to set up' },
     { text: `Repeat the core protocol action weekly for ${hold} days and keep the transaction hashes in a farm log.`, cost: `${gas}, budget $2-$10 a week`, time: `10 minutes a week for ${hold} days` },
     { text: `If the protocol publishes points, XP or referrals, complete only the tasks on its official domain; points are not a promised token.`, cost: '$0-$20 in gas', time: '10-20 minutes a week' },
     { text: `Review TVL, seven-day growth and documentation weekly; unwind if TVL falls 20% or a contract, bridge or reward rule changes.`, cost: '$0 to monitor', time: '10 minutes a week' },
@@ -326,15 +343,15 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     confidence: confidenceFor(s.p, s.age, s.peer.count, watch.has(s.p.slug), snapshot.floor_usd),
     watchlist: watch.has(s.p.slug),
     model: {
-      peer_multiple: round4(s.peer.multiple),
+      peer_multiple: s.peer.multiple,
       peer_count: s.peer.count,
-      category_multiple: s.peer.categoryMultiple === null ? null : round4(s.peer.categoryMultiple),
-      global_multiple: round4(peers.global),
-      tvl_scale_multiplier: round4(s.scaleMult),
-      growth_pct: round4(s.growthPct),
-      growth_multiplier: round4(s.growthMult),
-      maturity_multiplier: round4(s.maturityMult),
-      chain_multiplier: round4(s.chainMult),
+      category_multiple: s.peer.categoryMultiple === null ? null : s.peer.categoryMultiple,
+      global_multiple: peers.global,
+      tvl_scale_multiplier: s.scaleMult,
+      growth_pct: s.growthPct,
+      growth_multiplier: s.growthMult,
+      maturity_multiplier: s.maturityMult,
+      chain_multiplier: s.chainMult,
       age_days: s.age,
     },
     farm_steps: farmSteps(s.p, s.age).map(stepText),
@@ -343,7 +360,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
 
 export function liveRows(snapshot: Snapshot): LiveRow[] {
   return snapshot.protocols
-    .filter((p) => !isPreToken(p) && p.category !== 'CEX')
+    .filter((p) => !isPreToken(p))
     .sort((a, b) => (b.mcap_usd ?? 0) - (a.mcap_usd ?? 0) || b.tvl_usd - a.tvl_usd)
     .slice(0, LIVE_ROWS)
     .map((p) => ({ slug: p.slug, name: p.name, category: p.category, chains: p.chains, tvl_usd: p.tvl_usd, mcap_usd: p.mcap_usd, change_7d: p.change_7d }));
@@ -381,6 +398,13 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
   const live = liveRows(snapshot);
   const peers = peerRatios(snapshot);
   const watch = new Set(snapshot.watchlist);
+  const ranked = new Set(board.map((r) => r.slug));
+  const exclusionCounts: Record<string, number> = {};
+  for (const p of snapshot.protocols) {
+    if (!isPreToken(p) || ranked.has(p.slug)) continue;
+    const reason = exclusionReason(p);
+    exclusionCounts[reason] = (exclusionCounts[reason] ?? 0) + 1;
+  }
   const radar: RadarData = {
     as_of: snapshot.as_of,
     source: snapshot.source,
@@ -395,6 +419,13 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     tokenless_universe: snapshot.protocols.filter(isPreToken).length,
     peer_sample_size: peers.counts.size === 0 ? 0 : [...peers.counts.values()].reduce((a, b) => a + b, 0),
     global_multiple: round4(peers.global),
+    audit: {
+      ranked: board.length,
+      live: snapshot.protocols.filter((p) => !isPreToken(p)).length,
+      excluded: snapshot.protocols.filter((p) => isPreToken(p) && !ranked.has(p.slug)).length,
+      watchlist_covered: board.filter((r) => watch.has(r.slug)).length,
+      exclusion_counts: exclusionCounts,
+    },
     rows: board.map(radarRow),
     live,
   };

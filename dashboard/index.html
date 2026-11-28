@@ -47,6 +47,7 @@
       <div class="stat"><span class="stat-label">Ranked candidates</span><strong id="statBoard">—</strong><span class="stat-note">same model, every row</span></div>
       <div class="stat accent"><span class="stat-label">Watchlist covered</span><strong id="statWatch">—</strong><span class="stat-note">all required slugs included</span></div>
     </section>
+    <div id="integrityStrip" class="integrity-strip" aria-label="Coverage audit"></div>
 
     <div class="content-grid">
       <aside class="sidebar">
@@ -67,6 +68,14 @@
             <div><dt>Peer observations</dt><dd id="peerSample">—</dd></div>
             <div><dt>Sparse-category shrinkage</dt><dd id="shrinkage">—</dd></div>
           </dl>
+          <div class="sandbox">
+            <div class="sandbox-head"><span>Model sandbox</span><span id="sandboxStatus">shipped weights</span></div>
+            <label class="slider-row" for="sbGrowth">Growth weight <input id="sbGrowth" type="range" min="0" max="0.6" step="0.05" value="0.3"><output id="sbGrowthOut">0.30</output></label>
+            <label class="slider-row" for="sbMaturity">Maturity range <input id="sbMaturity" type="range" min="0" max="0.3" step="0.02" value="0.16"><output id="sbMaturityOut">0.16</output></label>
+            <label class="slider-row" for="sbScale">Scale weight <input id="sbScale" type="range" min="0" max="0.12" step="0.01" value="0.05"><output id="sbScaleOut">0.05</output></label>
+            <div id="sandboxTop" class="sandbox-top"></div>
+            <button id="sbReset" class="text-button">Reset to shipped model</button>
+          </div>
           <p class="fine-print">Implied value is the model's claim, not a price target. A token may never launch.</p>
         </section>
 
@@ -76,6 +85,10 @@
           <input id="search" class="search-input" type="search" placeholder="Name or slug" autocomplete="off">
           <div class="field-label filter-title">Category</div>
           <div id="categoryFilters" class="category-filters"></div>
+          <label class="field-label" for="chain">Chain</label>
+          <select id="chain" class="select-input">
+            <option value="All">Any chain</option>
+          </select>
           <label class="field-label" for="minTvl">Minimum TVL</label>
           <select id="minTvl" class="select-input">
             <option value="0">Any size</option>
@@ -91,7 +104,7 @@
           <div class="panel-heading"><span class="panel-index">How to read it</span></div>
           <p><strong>Implied FDV</strong> is the model's fully diluted value if the protocol's current record held.</p>
           <p><strong>Confidence</strong> scores data completeness, scale, momentum and peer support. It is not launch probability.</p>
-          <p><strong>Farm plan</strong> gives capital, gas, time and a withdrawal rule. No points or airdrop is promised.</p>
+          <p><strong>Farm plan</strong> gives test capital, gas, time and a withdrawal rule. No points or airdrop is promised.</p>
         </section>
       </aside>
 
@@ -115,20 +128,22 @@
               <option value="confidence">Confidence</option>
               <option value="age">Age</option>
             </select>
+            <button id="exportCsv" class="export-button">Export CSV</button>
           </div>
         </div>
+        <div id="filterSummary" class="filter-summary"></div>
 
         <div class="table-wrap">
           <table class="board-table">
             <thead>
               <tr>
                 <th class="rank-col">Rank</th>
-                <th>Protocol</th>
-                <th class="number">TVL</th>
-                <th class="number">7d</th>
-                <th class="number">Age</th>
-                <th class="number value-col">Implied FDV</th>
-                <th class="confidence-col">Confidence</th>
+                <th data-sort="name">Protocol</th>
+                <th class="number" data-sort="tvl">TVL</th>
+                <th class="number" data-sort="growth">7d</th>
+                <th class="number" data-sort="age">Age</th>
+                <th class="number value-col" data-sort="value">Implied FDV</th>
+                <th class="confidence-col" data-sort="confidence">Confidence</th>
                 <th class="action-col"><span class="sr-only">Open</span></th>
               </tr>
             </thead>

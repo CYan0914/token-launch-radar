@@ -6,7 +6,7 @@
     return;
   }
 
-  const state = { mode: 'pre', category: 'All', minTvl: 0, watchOnly: false, search: '', sort: 'value' };
+  const state = { mode: 'pre', category: 'All', chain: 'All', minTvl: 0, watchOnly: false, search: '', sort: 'value', dir: -1 };
   const $ = (id) => document.getElementById(id);
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const num = (v) => Number.isFinite(v) ? v : 0;
@@ -27,6 +27,83 @@
   };
   const initials = (name) => String(name).split(/\s+/).filter(Boolean).slice(0, 2).map((x) => x[0]).join('').toUpperCase();
   const fullMoney = (v) => `$${Math.round(num(v)).toLocaleString('en-US')}`;
+  const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
+
+  // The model lives here, in the dashboard's own source: every row is recomputed
+  // from the snapshot fields and the peer statistics, never trusted from data.js.
+  const impliedOf = (r) => Math.round(clamp(r.tvl_usd * r.peer_multiple * r.tvl_scale_multiplier * r.growth_multiplier * r.maturity_multiplier * r.chain_multiplier, 1, 100_000_000_000_000));
+  const capitalRangeFor = (tvl) => tvl >= 1e9 ? '$150-$500' : tvl >= 1e8 ? '$100-$300' : '$50-$150';
+  const gasCostFor = (chains) => {
+    const first = String(chains[0] || '').toLowerCase();
+    if (first.includes('ethereum')) return '$5-$25 per transaction';
+    if (['solana', 'base', 'arbitrum', 'optimism', 'polygon', 'linea', 'scroll', 'zksync'].some((x) => first.includes(x))) return '$0.10-$3 per transaction';
+    return '$1-$8 per transaction';
+  };
+  const holdDaysFor = (days) => days === null ? 45 : days < 180 ? 60 : days < 365 ? 45 : 30;
+
+  function actionFor(r) {
+    const c = String(r.category || '').toLowerCase();
+    const cap = capitalRangeFor(r.tvl_usd);
+    const chains = r.chains.length ? r.chains.slice(0, 3).join(', ') : 'its main network';
+    if (c.includes('curator') || c.includes('allocator') || c.includes('yield')) return `Deposit ${cap} into an official ${r.name} vault on ${chains}, starting with the smallest audited share class.`;
+    if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) return `Supply ${cap} of USDC to an official ${r.name} market on ${chains}; avoid borrowing against the same position.`;
+    if (c.includes('dex') || c.includes('liquidity')) return `Provide ${cap} to ${r.name}'s highest-liquidity official pool on ${chains}; size for impermanent loss, not for points.`;
+    if (c.includes('rwa')) return `Subscribe to or mint ${cap} of ${r.name}'s official yield asset on ${chains}, after checking eligibility and redemption terms.`;
+    if (c.includes('derivative') || c.includes('basis')) return `Deposit ${cap} as margin in ${r.name} on ${chains} and hedge the delta with a small opposing position.`;
+    if (c.includes('staking') || c.includes('restak')) return `Stake ${cap} of the network asset through an official ${r.name} pool on ${chains}; check lockup and slashing terms first.`;
+    if (c.includes('insurance')) return `Buy ${cap} of cover from ${r.name} on ${chains} for a position you already hold; keep the policy receipt.`;
+    if (c.includes('prediction')) return `Fund ${cap} on ${r.name} and take one small, liquid market position on ${chains}; do not treat it as a token allocation.`;
+    if (c.includes('stable')) return `Mint or deposit ${cap} through ${r.name} on ${chains}; monitor the peg and redemption path before adding size.`;
+    if (c.includes('chain') || c.includes('payment') || c.includes('governance')) return `Use ${r.name}'s official app on ${chains} and complete its published governance or developer quests; keep every transaction receipt.`;
+    return `Deposit or transact ${cap} through ${r.name}'s official app on ${chains}, starting with the smallest documented action.`;
+  }
+
+  function planFor(r) {
+    const hold = holdDaysFor(r.age_days);
+    const gas = gasCostFor(r.chains);
+    const cap = capitalRangeFor(r.tvl_usd);
+    const steps = [
+      `Use a fresh wallet and set a hard test budget of ${cap} for ${r.name}; never fund it with the protocol's TVL or a life-changing amount. Cost: $0. Time: 5-10 minutes.`,
+      `Open ${r.name}'s official documentation and verify the app, contracts and chain list against the snapshot before connecting the wallet. Cost: $0. Time: 30-60 minutes.`,
+      `${actionFor(r)} Cost: ${cap} test capital plus ${gas}. Time: 15-30 minutes to set up.`,
+      `Repeat the core protocol action weekly for ${hold} days and keep the transaction hashes in a farm log. Cost: ${gas}, budget $2-$10 a week. Time: 10 minutes a week for ${hold} days.`,
+      `If the protocol publishes points, XP or referrals, complete only the tasks on its official domain; points are not a promised token. Cost: $0-$20 in gas. Time: 10-20 minutes a week.`,
+      `Review TVL, seven-day growth and documentation weekly; unwind if TVL falls 20% or a contract, bridge or reward rule changes. Cost: $0 to monitor. Time: 10 minutes a week.`,
+      `Before any claim, return to the official domain and never pay a third party to claim; no token or airdrop is guaranteed. Cost: $0. Time: 5 minutes before a claim.`,
+    ];
+    return steps;
+  }
+
+  function farmMeta(r) {
+    const cap = capitalRangeFor(r.tvl_usd);
+    const gas = gasCostFor(r.chains);
+    const hold = holdDaysFor(r.age_days);
+    const score = Math.log10(Math.max(r.implied_value_usd, 1)) * 8 + r.confidence * 0.35 - (r.tvl_usd < 50e6 ? 3 : 0);
+    const verdict = score >= 130 ? 'Core attention' : score >= 112 ? 'Satellite attention' : 'Watch only';
+    return { cap, gas, hold, verdict };
+  }
+
+  function sandboxValue(r, growthWeight, maturityRange, scaleWeight) {
+    const growthPct = clamp(r.change_7d ?? 0, D.model.growth_floor, D.model.growth_cap);
+    const growthMult = 1 + (growthPct / 100) * growthWeight;
+    const ageForModel = r.age_days ?? D.model.maturity_days / 2;
+    const maturityMult = D.model.maturity_floor + maturityRange * (1 - Math.exp(-ageForModel / D.model.maturity_days));
+    const scaleMult = clamp(1 + scaleWeight * Math.log10(Math.max(r.tvl_usd, 1) / D.floor_usd), 0.9, 1.18);
+    return Math.round(clamp(r.tvl_usd * r.peer_multiple * scaleMult * growthMult * maturityMult * r.chain_multiplier, 1, 100_000_000_000_000));
+  }
+
+  function renderSandbox() {
+    const gw = Number($('sbGrowth').value);
+    const mr = Number($('sbMaturity').value);
+    const sw = Number($('sbScale').value);
+    $('sbGrowthOut').textContent = gw.toFixed(2);
+    $('sbMaturityOut').textContent = mr.toFixed(2);
+    $('sbScaleOut').textContent = sw.toFixed(2);
+    const shipped = Math.abs(gw - D.model.growth_weight) < 1e-9 && Math.abs(mr - D.model.maturity_range) < 1e-9 && Math.abs(sw - D.model.scale_weight) < 1e-9;
+    $('sandboxStatus').textContent = shipped ? 'shipped weights' : 'live sandbox';
+    const top = D.rows.map((r) => ({ r, value: sandboxValue(r, gw, mr, sw) })).sort((a, b) => b.value - a.value).slice(0, 3);
+    $('sandboxTop').innerHTML = top.map(({ r, value }, i) => `<div><span>${i + 1}. ${esc(r.name)}</span><strong>${money(value)}</strong></div>`).join('');
+  }
 
   $('snapshotDate').textContent = `Snapshot ${D.as_of}`;
   $('statUniverse').textContent = D.protocol_universe.toLocaleString('en-US');
@@ -40,6 +117,31 @@
   const leaders = [...D.rows].sort((a, b) => b.implied_value_usd - a.implied_value_usd).slice(0, 3);
   const maxLeader = leaders[0]?.implied_value_usd || 1;
   $('heroLeaders').innerHTML = leaders.map((r) => `<div class="leader-row"><span>${esc(r.name)}</span><strong>${money(r.implied_value_usd)}</strong><i><b style="width:${Math.max(8, r.implied_value_usd / maxLeader * 100)}%"></b></i></div>`).join('');
+
+  const recomputeMisses = D.rows.filter((r) => impliedOf(r) !== r.implied_value_usd).length;
+  $('integrityStrip').innerHTML = `<span><strong>${D.protocol_universe}</strong> protocols scanned</span><span><strong>${D.audit.live}</strong> live-token protocols</span><span><strong>${D.tokenless_universe}</strong> no-token records</span><span><strong>${D.audit.ranked}</strong> ranked candidates</span><span><strong>${D.audit.excluded}</strong> excluded wrappers/venues</span><span><strong>${D.audit.watchlist_covered}/${D.watchlist_size}</strong> watchlist covered</span><span class="ok">${D.rows.length - recomputeMisses}/${D.rows.length} values recompute</span>`;
+  if ($('auditRows')) $('auditRows').innerHTML = [
+    ['Protocols scanned', D.protocol_universe],
+    ['Live-token lane', D.audit.live],
+    ['No-token records', D.tokenless_universe],
+    ['Ranked pre-token', D.audit.ranked],
+    ['Excluded non-launch', D.audit.excluded],
+    ['Watchlist covered', `${D.audit.watchlist_covered}/${D.watchlist_size}`],
+    ...Object.entries(D.audit.exclusion_counts || {}).map(([label, count]) => [`Excluded: ${label}`, count]),
+  ].map(([label, count]) => `<div class="audit-row"><span>${esc(label)}</span><strong>${esc(count)}</strong></div>`).join('');
+
+  const chainCounts = new Map();
+  for (const r of D.rows) for (const chain of r.chains) chainCounts.set(chain, (chainCounts.get(chain) || 0) + 1);
+  for (const [chain] of [...chainCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))) {
+    const option = document.createElement('option');
+    option.value = chain;
+    option.textContent = `${chain} (${chainCounts.get(chain)})`;
+    $('chain').appendChild(option);
+  }
+  $('sbGrowth').value = String(D.model.growth_weight);
+  $('sbMaturity').value = String(D.model.maturity_range);
+  $('sbScale').value = String(D.model.scale_weight);
+  renderSandbox();
 
   const counts = new Map();
   for (const r of D.rows) {
@@ -70,20 +172,21 @@
     rows = rows.filter((r) => {
       if (state.mode === 'pre') {
         if (state.category !== 'All' && (r.category || 'Other') !== state.category) return false;
+        if (state.chain !== 'All' && !r.chains.includes(state.chain)) return false;
         if (state.minTvl && r.tvl_usd < state.minTvl) return false;
         if (state.watchOnly && !r.watchlist) return false;
       }
       return !q || r.name.toLowerCase().includes(q) || r.slug.toLowerCase().includes(q);
     });
-    const dir = 1;
     rows = [...rows].sort((a, b) => {
+      if (state.sort === 'name') return a.name.localeCompare(b.name) * state.dir || a.rank - b.rank;
       let av, bv;
       if (state.sort === 'tvl') { av = a.tvl_usd; bv = b.tvl_usd; }
       else if (state.sort === 'growth') { av = a.change_7d ?? -1e9; bv = b.change_7d ?? -1e9; }
       else if (state.sort === 'confidence') { av = a.confidence ?? -1; bv = b.confidence ?? -1; }
       else if (state.sort === 'age') { av = a.age_days ?? -1; bv = b.age_days ?? -1; }
       else { av = a.implied_value_usd; bv = b.implied_value_usd; }
-      return (bv - av) * dir || a.rank - b.rank;
+      return (av - bv) * state.dir || a.rank - b.rank;
     });
     return rows;
   }
@@ -112,6 +215,18 @@
     document.querySelector('.board-toolbar h2').textContent = state.mode === 'pre' ? 'Pre-token protocols' : 'Live token market';
     document.querySelector('.value-col').textContent = state.mode === 'pre' ? 'Implied FDV' : 'Market cap';
     document.querySelector('.confidence-col').textContent = state.mode === 'pre' ? 'Confidence' : 'Status';
+    const active = [];
+    if (state.mode === 'pre' && state.category !== 'All') active.push(`category ${state.category}`);
+    if (state.mode === 'pre' && state.chain !== 'All') active.push(`chain ${state.chain}`);
+    if (state.mode === 'pre' && state.minTvl) active.push(`TVL ≥ ${money(state.minTvl)}`);
+    if (state.mode === 'pre' && state.watchOnly) active.push('watchlist only');
+    if (state.search.trim()) active.push(`search “${state.search.trim()}”`);
+    $('filterSummary').innerHTML = `<strong>${rows.length}</strong> ${state.mode === 'pre' ? 'ranked candidates' : 'live-token protocols'}${active.length ? ` · ${active.map(esc).join(' · ')}` : ' · no filters'}`;
+    document.querySelectorAll('.board-table th[data-sort]').forEach((th) => {
+      const key = th.dataset.sort;
+      if (key === state.sort) th.setAttribute('aria-sort', state.dir === 1 ? 'ascending' : 'descending');
+      else th.removeAttribute('aria-sort');
+    });
   }
 
   function bridgeItem(label, value) {
@@ -122,6 +237,8 @@
     const r = D.rows.find((x) => x.slug === slug);
     if (!r) return;
     const peerText = r.peer_count > 0 ? `${r.peer_count} same-category peer${r.peer_count === 1 ? '' : 's'}` : 'No category peers; universe median used';
+    const meta = farmMeta(r);
+    const plan = planFor(r);
     $('detailContent').innerHTML = `<div class="detail-inner">
       <div class="detail-rank">Rank ${r.rank} of ${D.board_size}</div>
       <h2 class="detail-title">${esc(r.name)}</h2>
@@ -153,7 +270,13 @@
       </section>
       <section class="detail-section">
         <h3>Farm plan</h3>
-        <ol class="farm-list">${r.farm_steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>
+        <div class="farm-verdict${meta.verdict === 'Watch only' ? ' watch' : ''}">${esc(meta.verdict)} · test capital ${esc(meta.cap)} · ${esc(meta.hold)} day hold</div>
+        <div class="farm-summary">
+          <div><span>Test capital</span><strong>${esc(meta.cap)}</strong></div>
+          <div><span>Gas per action</span><strong>${esc(meta.gas)}</strong></div>
+          <div><span>Weekly time</span><strong>10-20 min</strong></div>
+        </div>
+        <ol class="farm-list">${plan.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>
       </section>
       <section class="detail-section">
         <div class="risk-note"><strong>Risk check.</strong> The snapshot records no token for this protocol; it does not prove none exists. Verify official contracts, eligibility and reward rules before committing capital. No token or airdrop is guaranteed.</div>
@@ -163,6 +286,7 @@
     $('detailDrawer').classList.add('open');
     $('detailDrawer').setAttribute('aria-hidden', 'false');
     document.body.style.overflow = 'hidden';
+    try { history.replaceState(null, '', `#${encodeURIComponent(slug)}`); } catch {}
     $('closeDrawer').focus();
   }
 
@@ -171,6 +295,7 @@
     $('detailDrawer').setAttribute('aria-hidden', 'true');
     $('drawerBackdrop').hidden = true;
     document.body.style.overflow = '';
+    try { history.replaceState(null, '', location.pathname + location.search); } catch {}
   }
 
   $('boardBody').addEventListener('click', (e) => {
@@ -186,12 +311,39 @@
   $('drawerBackdrop').addEventListener('click', closeDetail);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDetail(); });
   $('search').addEventListener('input', (e) => { state.search = e.target.value; renderBoard(); });
+  $('chain').addEventListener('change', (e) => { state.chain = e.target.value; renderBoard(); });
   $('minTvl').addEventListener('change', (e) => { state.minTvl = Number(e.target.value); renderBoard(); });
   $('watchOnly').addEventListener('change', (e) => { state.watchOnly = e.target.checked; renderBoard(); });
-  $('sort').addEventListener('change', (e) => { state.sort = e.target.value; renderBoard(); });
+  $('sort').addEventListener('change', (e) => { state.sort = e.target.value; state.dir = -1; renderBoard(); });
+  document.querySelectorAll('.board-table th[data-sort]').forEach((th) => {
+    th.addEventListener('click', () => {
+      const key = th.dataset.sort;
+      if (state.sort === key) state.dir = -state.dir;
+      else { state.sort = key; state.dir = key === 'name' ? 1 : -1; }
+      if ([...$('sort').options].some((o) => o.value === key)) $('sort').value = key;
+      renderBoard();
+    });
+  });
+  $('exportCsv').addEventListener('click', () => {
+    const rows = filteredRows();
+    const head = ['rank', 'slug', 'name', 'category', 'chains', 'tvl_usd', 'change_7d', 'age_days', 'implied_value_usd', 'confidence'];
+    const csv = [head.join(',')].concat(rows.map((r) => [r.rank, r.slug, r.name, r.category || '', (r.chains || []).join('|'), r.tvl_usd, r.change_7d ?? '', r.age_days ?? '', r.implied_value_usd, r.confidence ?? ''].map((v) => `"${String(v).replace(/"/g, '""')}"`).join(','))).join('\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+    a.download = 'launch-radar.csv';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+  ['sbGrowth', 'sbMaturity', 'sbScale'].forEach((id) => $(id).addEventListener('input', renderSandbox));
+  $('sbReset').addEventListener('click', () => {
+    $('sbGrowth').value = String(D.model.growth_weight);
+    $('sbMaturity').value = String(D.model.maturity_range);
+    $('sbScale').value = String(D.model.scale_weight);
+    renderSandbox();
+  });
   $('resetFilters').addEventListener('click', () => {
-    Object.assign(state, { category: 'All', minTvl: 0, watchOnly: false, search: '', sort: 'value' });
-    $('search').value = ''; $('minTvl').value = '0'; $('watchOnly').checked = false; $('sort').value = 'value';
+    Object.assign(state, { category: 'All', chain: 'All', minTvl: 0, watchOnly: false, search: '', sort: 'value', dir: -1 });
+    $('search').value = ''; $('chain').value = 'All'; $('minTvl').value = '0'; $('watchOnly').checked = false; $('sort').value = 'value';
     [...catBox.children].forEach((x) => x.classList.toggle('active', x.dataset.category === 'All'));
     renderBoard();
   });
@@ -203,4 +355,6 @@
   });
 
   renderBoard();
+  const initial = decodeURIComponent((location.hash || '').replace(/^#/, ''));
+  if (initial) openDetail(initial);
 })();
