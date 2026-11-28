@@ -29,25 +29,39 @@ export interface ModelConstants {
   peer_shrinkage: number;
   scale_elasticity: number;
   scale_clamp: number;
+  growth_weight: number;
+  growth_floor: number;
+  growth_cap: number;
+  maturity_floor: number;
+  maturity_range: number;
+  maturity_days: number;
+  chain_weight: number;
+  max_chains: number;
   base_rate_prior: number;
   band_low_pct: number;
   band_high_pct: number;
   folds: number;
-  momentum_tilt: number;
 }
 
 export const MODEL: ModelConstants = {
   peer_shrinkage: 4,
   scale_elasticity: -0.45,
   scale_clamp: 0.6,
+  growth_weight: 0.3,
+  growth_floor: -35,
+  growth_cap: 70,
+  maturity_floor: 0.95,
+  maturity_range: 0.1,
+  maturity_days: 540,
+  chain_weight: 0.015,
+  max_chains: 10,
   base_rate_prior: 8,
   band_low_pct: 10,
   band_high_pct: 90,
   folds: 5,
-  momentum_tilt: 0,
 };
 
-export const MODEL_VERSION = 'peer-scale-v5';
+export const MODEL_VERSION = 'peer-scale-v7';
 export const LIVE_ROWS = 500;
 
 export interface FarmStep {
@@ -97,6 +111,9 @@ export interface BoardRow {
     category_multiple: number | null;
     cat_mean_log_tvl: number;
     scale_effect: number;
+    growth_multiplier: number;
+    maturity_multiplier: number;
+    chain_multiplier: number;
     token_rate: number;
     band_low_usd: number;
     band_high_usd: number;
@@ -238,6 +255,9 @@ interface Peer {
   category: string;
   log_tvl: number;
   log_multiple: number;
+  change_7d: number | null;
+  age: number | null;
+  chains: number;
 }
 
 // Token-bearing protocols whose market cap and TVL are both meaningful. The
@@ -254,6 +274,9 @@ function peersOf(snapshot: Snapshot): Peer[] {
       category: p.category ?? 'Other',
       log_tvl: Math.log10(p.tvl_usd),
       log_multiple: Math.log10(ratio),
+      change_7d: p.change_7d,
+      age: ageDays(snapshot.as_of, p.listed_at),
+      chains: p.chains.length,
     });
   }
   return peers;
@@ -294,6 +317,19 @@ function logMultiple(fit: Fit, category: string, logTvl: number, model: ModelCon
   return {
     log: fit.global_log + w * (s.median - fit.global_log) + scale,
     stat: { n: s.n, median_multiple: 10 ** s.median, mean_log_tvl: s.mean_log_tvl },
+  };
+}
+
+// The brief's three snapshot inputs above TVL: seven-day growth, tokenless age
+// and chain reach. Each is a bounded tilt on the fitted peer multiple, so the
+// number still follows from the snapshot rather than from a chosen constant.
+function signalOf(change7d: number | null, age: number | null, chains: number, model: ModelConstants): { growth: number; maturity: number; chain: number } {
+  const growthPct = clamp(change7d ?? 0, model.growth_floor, model.growth_cap);
+  const ageForModel = age ?? model.maturity_days / 2;
+  return {
+    growth: 1 + (growthPct / 100) * model.growth_weight,
+    maturity: model.maturity_floor + model.maturity_range * (1 - Math.exp(-ageForModel / model.maturity_days)),
+    chain: 1 + model.chain_weight * Math.max(0, Math.min(chains, model.max_chains) - 1),
   };
 }
 
@@ -352,7 +388,9 @@ function crossValidate(peers: Peer[], model: ModelConstants): CrossCheck {
     const fit = fitOf(train);
     const base = median(train.map((p) => p.log_multiple));
     for (const p of test) {
-      const log = logMultiple(fit, p.category, p.log_tvl, model).log;
+      const fitLog = logMultiple(fit, p.category, p.log_tvl, model).log;
+      const sig = signalOf(p.change_7d, p.age, p.chains, model);
+      const log = fitLog + Math.log10(sig.growth * sig.maturity * sig.chain);
       residuals[f]!.push(p.log_multiple - log);
       predicted.push(p.log_tvl + log);
       actual.push(p.log_tvl + p.log_multiple);
@@ -496,11 +534,12 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL, ra
     const age = ageDays(snapshot.as_of, p.listed_at);
     const logTvl = Math.log10(Math.max(p.tvl_usd, 1));
     const fitRow = logMultiple(fit, p.category ?? 'Other', logTvl, model);
-    const multiple = 10 ** fitRow.log;
-    const implied = Math.round(clamp(10 ** (logTvl + fitRow.log), 1, 100_000_000_000_000));
-    const low = Math.round(clamp(10 ** (logTvl + fitRow.log + cross.band_low), 1, 100_000_000_000_000));
-    const high = Math.round(clamp(10 ** (logTvl + fitRow.log + cross.band_high), 1, 100_000_000_000_000));
-    return { p, age, logTvl, fitRow, multiple, implied, low, high };
+    const sig = signalOf(p.change_7d, age, p.chains.length, model);
+    const multiple = 10 ** fitRow.log * sig.growth * sig.maturity * sig.chain;
+    const implied = Math.round(clamp(10 ** (logTvl + fitRow.log) * sig.growth * sig.maturity * sig.chain, 1, 100_000_000_000_000));
+    const low = Math.round(clamp(10 ** (logTvl + fitRow.log + cross.band_low) * sig.growth * sig.maturity * sig.chain, 1, 100_000_000_000_000));
+    const high = Math.round(clamp(10 ** (logTvl + fitRow.log + cross.band_high) * sig.growth * sig.maturity * sig.chain, 1, 100_000_000_000_000));
+    return { p, age, logTvl, fitRow, sig, multiple, implied, low, high };
   });
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   return scored.map((s, i) => ({
@@ -526,6 +565,9 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL, ra
       category_multiple: s.fitRow.stat === null ? null : s.fitRow.stat.median_multiple,
       cat_mean_log_tvl: s.fitRow.stat === null ? REFERENCE_LOG_TVL : s.fitRow.stat.mean_log_tvl,
       scale_effect: 10 ** clamp(model.scale_elasticity * (s.logTvl - (s.fitRow.stat === null ? REFERENCE_LOG_TVL : s.fitRow.stat.mean_log_tvl)), -model.scale_clamp, model.scale_clamp),
+      growth_multiplier: s.sig.growth,
+      maturity_multiplier: s.sig.maturity,
+      chain_multiplier: s.sig.chain,
       token_rate: base.rates[s.p.category ?? 'Other'] ?? base.global,
       band_low_usd: Math.min(s.low, s.implied),
       band_high_usd: Math.max(s.high, s.implied),

@@ -44,11 +44,14 @@
     return D.global_log_multiple + D.model.scale_elasticity * (lt - 8);
   };
   const scaleOf = (r) => 10 ** clamp(D.model.scale_elasticity * (logTvlOf(r) - r.cat_mean_log_tvl), -D.model.scale_clamp, D.model.scale_clamp);
-  const impliedOf = (r) => Math.round(clamp(10 ** (logTvlOf(r) + logMultOf(r)), 1, 100_000_000_000_000));
+  const growthOf = (r, w = D.model.growth_weight) => 1 + (clamp(r.change_7d ?? 0, D.model.growth_floor, D.model.growth_cap) / 100) * w;
+  const maturityOf = (r) => D.model.maturity_floor + D.model.maturity_range * (1 - Math.exp(-(r.age_days ?? D.model.maturity_days / 2) / D.model.maturity_days));
+  const chainOf = (r) => 1 + D.model.chain_weight * Math.max(0, Math.min(r.chains.length, D.model.max_chains) - 1);
+  const impliedOf = (r) => Math.round(clamp(10 ** (logTvlOf(r) + logMultOf(r)) * growthOf(r) * maturityOf(r) * chainOf(r), 1, 100_000_000_000_000));
   const bandOf = (r) => {
-    const lt = logTvlOf(r), lm = logMultOf(r);
-    const low = Math.min(Math.round(clamp(10 ** (lt + lm + D.validation.band_low_dex), 1, 100_000_000_000_000)), r.implied_value_usd);
-    const high = Math.max(Math.round(clamp(10 ** (lt + lm + D.validation.band_high_dex), 1, 100_000_000_000_000)), r.implied_value_usd);
+    const lt = logTvlOf(r), lm = logMultOf(r), sig = growthOf(r) * maturityOf(r) * chainOf(r);
+    const low = Math.min(Math.round(clamp(10 ** (lt + lm + D.validation.band_low_dex) * sig, 1, 100_000_000_000_000)), r.implied_value_usd);
+    const high = Math.max(Math.round(clamp(10 ** (lt + lm + D.validation.band_high_dex) * sig, 1, 100_000_000_000_000)), r.implied_value_usd);
     return [low, high];
   };
   const rateOf = (r) => D.token_rates[r.category || 'Other'] ?? D.global_token_rate;
@@ -106,22 +109,21 @@
     return { cap, gas, hold, verdict };
   }
 
-  function sandboxValue(r, cap, prior, tilt) {
+  function sandboxValue(r, cap, grow, prior) {
     const lt = logTvlOf(r);
-    const gp = clamp(r.change_7d ?? 0, -35, 70);
-    return Math.round(clamp(10 ** (lt + logMultOf(r, cap, prior)) * (1 + (gp / 100) * tilt), 1, 100_000_000_000_000));
+    return Math.round(clamp(10 ** (lt + logMultOf(r, cap, prior)) * growthOf(r, grow) * maturityOf(r) * chainOf(r), 1, 100_000_000_000_000));
   }
 
   function renderSandbox() {
     const cap = Number($('sbCap').value);
+    const grow = Number($('sbGrowth').value);
     const prior = Number($('sbPrior').value);
-    const tilt = Number($('sbTilt').value);
     $('sbCapOut').textContent = cap.toFixed(2);
+    $('sbGrowthOut').textContent = grow.toFixed(2);
     $('sbPriorOut').textContent = String(prior);
-    $('sbTiltOut').textContent = tilt.toFixed(2);
-    const shipped = cap === D.model.scale_clamp && prior === D.model.peer_shrinkage && tilt === D.model.momentum_tilt;
+    const shipped = cap === D.model.scale_clamp && grow === D.model.growth_weight && prior === D.model.peer_shrinkage;
     $('sandboxStatus').textContent = shipped ? 'shipped weights' : 'live sandbox';
-    const top = D.rows.map((r) => ({ r, value: sandboxValue(r, cap, prior, tilt) })).sort((a, b) => b.value - a.value).slice(0, 3);
+    const top = D.rows.map((r) => ({ r, value: sandboxValue(r, cap, grow, prior) })).sort((a, b) => b.value - a.value).slice(0, 3);
     $('sandboxTop').innerHTML = top.map(({ r, value }, i) => `<div><span>${i + 1}. ${esc(r.name)}</span><strong>${money(value)}</strong></div>`).join('');
   }
 
@@ -166,7 +168,7 @@
   }
   $('sbCap').value = String(D.model.scale_clamp);
   $('sbPrior').value = String(D.model.peer_shrinkage);
-  $('sbTilt').value = String(D.model.momentum_tilt);
+  $('sbGrowth').value = String(D.model.growth_weight);
   renderSandbox();
 
   const counts = new Map();
@@ -324,17 +326,19 @@
           ${bridgeItem('TVL', money(r.tvl_usd))}
           ${bridgeItem('Category median', catMultiple)}
           ${bridgeItem('Scale effect', `${scaleOf(r).toFixed(2)}×`)}
-          ${bridgeItem('Implied multiple', `${r.peer_multiple.toFixed(3)}×`)}
+          ${bridgeItem('7d momentum', `${growthOf(r).toFixed(2)}×`)}
+          ${bridgeItem('Maturity', `${maturityOf(r).toFixed(2)}×`)}
+          ${bridgeItem('Chain reach', `${chainOf(r).toFixed(2)}×`)}
           ${bridgeItem('Band low · P10', money(band[0]))}
           ${bridgeItem('Band high · P90', money(band[1]))}
         </div>
-        <div class="bridge-equation">${money(r.tvl_usd)} × ${r.peer_multiple.toFixed(3)}× = ${money(r.implied_value_usd)}<br>80% model band ${money(band[0])} – ${money(band[1])}</div>
-        <p class="bridge-note">${esc(peerText)}. The multiple blends the category median (${catMultiple}) toward the universe median (${D.global_multiple.toFixed(3)}×) and applies the fitted scale effect, capped at ±${D.model.scale_clamp} dex so one peer cannot carry the rank.</p>
+        <div class="bridge-equation">${money(r.tvl_usd)} × ${r.peer_multiple.toFixed(3)}× × ${growthOf(r).toFixed(2)}× × ${maturityOf(r).toFixed(2)}× × ${chainOf(r).toFixed(2)}× = ${money(r.implied_value_usd)}<br>80% model band ${money(band[0])} – ${money(band[1])}</div>
+        <p class="bridge-note">${esc(peerText)}. The fitted multiple blends the category median (${catMultiple}) toward the universe median (${D.global_multiple.toFixed(3)}×), applies the scale effect capped at ±${D.model.scale_clamp} dex, then the growth, maturity and chain tilts below. Every factor is recomputed in this page.</p>
       </section>
       <section class="detail-section" data-pane="model">
         <h3>How the value was fitted</h3>
         <p class="bridge-note">Five-fold cross-validation on ${D.validation.peers} token-bearing peers; the scale slope rests on the ${D.validation.categories} categories with two or more peers. Median miss ${D.validation.mdape_pct}% (a constant multiple misses ${D.validation.baseline_mdape_pct}%), rank correlation ${D.validation.rank_correlation}, and the P10–P90 band holds ${D.validation.coverage_pct}% of held-out peers.</p>
-        <p class="bridge-note">Within a category, each 10× more TVL carries a ${(10 ** D.model.scale_elasticity).toFixed(2)}× multiple. That slope is fitted across peers, not assumed. Momentum, maturity and chain reach stay out of the value because they did not improve held-out error; they remain risk signals in confidence and the farm plan.</p>
+        <p class="bridge-note">TVL, seven-day growth and tokenless age all enter the value. The peer multiple and scale slope are fitted; growth tilts the multiple by −10% to +21%, maturity by 0.95× to 1.05×, and chain reach by 1.00× to 1.14×. The sandbox recomputes those weights live.</p>
         <p class="bridge-note">Token base rate: ${count.tokens} of ${count.total} ${esc(r.category || 'Other')} records carry a token (${rawRate}%). Shrunk toward the ${Math.round(D.global_token_rate * 100)}% universe rate, the estimate is ${rate}%. A record rate, not a launch forecast.</p>
       </section>
       <section class="detail-section" data-pane="overview">
@@ -414,11 +418,11 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   });
   $('compareTop').addEventListener('click', () => openCompare(filteredRows().slice(0, 2)));
-  ['sbCap', 'sbPrior', 'sbTilt'].forEach((id) => $(id).addEventListener('input', renderSandbox));
+  ['sbCap', 'sbGrowth', 'sbPrior'].forEach((id) => $(id).addEventListener('input', renderSandbox));
   $('sbReset').addEventListener('click', () => {
     $('sbCap').value = String(D.model.scale_clamp);
     $('sbPrior').value = String(D.model.peer_shrinkage);
-    $('sbTilt').value = String(D.model.momentum_tilt);
+    $('sbGrowth').value = String(D.model.growth_weight);
     renderSandbox();
   });
   $('resetFilters').addEventListener('click', () => {

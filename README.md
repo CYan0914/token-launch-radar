@@ -10,9 +10,9 @@ A radar for protocols that record no token. Every eligible candidate in the seal
 
 - **Peer multiple.** The category median market-cap/TVL multiple, shrunk toward the universe median so a thin category cannot set the rank.
 - **Scale effect.** Within a category, bigger TVL carries a smaller multiple. The slope is fitted across peers, capped at ±0.6 dex so a single peer cannot extrapolate the board.
+- **Growth, maturity and chain reach.** Seven-day TVL change, tokenless age and chain count are bounded tilts on the fitted multiple, shown in every valuation bridge and editable in the sandbox.
 - **Validation.** Five-fold cross-validation on the token-bearing peers, folds assigned by a stable slug hash. The dashboard reports the held-out median error, its constant-multiple baseline, rank correlation, and the out-of-sample coverage of the P10–P90 band.
-- **Token base rate.** The share of records in the category that carry a token, shrunk toward the universe rate. A base rate, not a launch forecast.
-- **Momentum, maturity and chain reach** are shown as risk signals. They did not improve held-out error, so they are not multiplied into value.
+- **Token base rate.** The share of records in the category that carry a token, shrunk toward the universe rate, with the raw count beside it. A base rate, not a launch forecast.
 
 ## The dashboard
 
