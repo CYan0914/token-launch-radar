@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Launch Radar — pre-token protocol intelligence</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"><i></i></span>
+      <span class="brand-name">Launch Radar</span>
+      <span class="brand-sub">Protocol intelligence</span>
+    </div>
+    <div class="snapshot-status">
+      <span class="status-dot"></span>
+      <span id="snapshotDate">Snapshot locked</span>
+      <span class="snapshot-source">DefiLlama</span>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <section class="hero">
+      <div class="hero-copy">
+        <p class="kicker">Pre-token opportunity map</p>
+        <h1>Find the protocol<br>before the ticker.</h1>
+        <p class="hero-text">A transparent board of protocols that record no token, valued from their own TVL, momentum, maturity and token-bearing peers.</p>
+      </div>
+      <div class="hero-signal" aria-label="Radar signal illustration">
+        <div class="signal-ring ring-one"></div>
+        <div class="signal-ring ring-two"></div>
+        <div class="signal-ring ring-three"></div>
+        <div class="signal-cross horizontal"></div>
+        <div class="signal-cross vertical"></div>
+        <span class="signal-point point-one"></span>
+        <span class="signal-point point-two"></span>
+        <span class="signal-point point-three"></span>
+        <div id="heroLeaders" class="hero-leaders"></div>
+        <span class="signal-caption">Signals from the snapshot<br><strong>not a launch prediction.</strong></span>
+      </div>
+    </section>
+
+    <section class="stats" aria-label="Snapshot summary">
+      <div class="stat"><span class="stat-label">Protocols scanned</span><strong id="statUniverse">—</strong><span class="stat-note">at or above $5M TVL</span></div>
+      <div class="stat"><span class="stat-label">No-token records</span><strong id="statTokenless">—</strong><span class="stat-note">before eligibility filters</span></div>
+      <div class="stat"><span class="stat-label">Ranked candidates</span><strong id="statBoard">—</strong><span class="stat-note">same model, every row</span></div>
+      <div class="stat accent"><span class="stat-label">Watchlist covered</span><strong id="statWatch">—</strong><span class="stat-note">all required slugs included</span></div>
+    </section>
+
+    <div class="content-grid">
+      <aside class="sidebar">
+        <section class="panel model-panel">
+          <div class="panel-heading">
+            <span class="panel-index">Model</span>
+            <span class="model-version" id="modelVersion">peer-multiple</span>
+          </div>
+          <h2>Value, with its work shown.</h2>
+          <p>Each candidate is priced against token-bearing protocols in the same category. Thin categories shrink toward the universe median.</p>
+          <div class="formula">
+            <span>TVL × peer multiple</span>
+            <span>× momentum × maturity</span>
+            <span>× chain reach</span>
+          </div>
+          <dl class="model-facts">
+            <div><dt>Universe median</dt><dd id="globalMultiple">—</dd></div>
+            <div><dt>Peer observations</dt><dd id="peerSample">—</dd></div>
+            <div><dt>Sparse-category shrinkage</dt><dd id="shrinkage">—</dd></div>
+          </dl>
+          <p class="fine-print">Implied value is the model's claim, not a price target. A token may never launch.</p>
+        </section>
+
+        <section class="panel filter-panel">
+          <div class="panel-heading"><span class="panel-index">Filters</span><button id="resetFilters" class="text-button">Reset</button></div>
+          <label class="field-label" for="search">Search protocols</label>
+          <input id="search" class="search-input" type="search" placeholder="Name or slug" autocomplete="off">
+          <div class="field-label filter-title">Category</div>
+          <div id="categoryFilters" class="category-filters"></div>
+          <label class="field-label" for="minTvl">Minimum TVL</label>
+          <select id="minTvl" class="select-input">
+            <option value="0">Any size</option>
+            <option value="50000000">$50M watchlist floor</option>
+            <option value="100000000">$100M</option>
+            <option value="500000000">$500M</option>
+            <option value="1000000000">$1B</option>
+          </select>
+          <label class="check-row"><input id="watchOnly" type="checkbox"> Watchlist only</label>
+        </section>
+
+        <section class="panel reading-panel">
+          <div class="panel-heading"><span class="panel-index">How to read it</span></div>
+          <p><strong>Implied FDV</strong> is the model's fully diluted value if the protocol's current record held.</p>
+          <p><strong>Confidence</strong> scores data completeness, scale, momentum and peer support. It is not launch probability.</p>
+          <p><strong>Farm plan</strong> gives capital, gas, time and a withdrawal rule. No points or airdrop is promised.</p>
+        </section>
+      </aside>
+
+      <section class="board-panel">
+        <div class="board-toolbar">
+          <div>
+            <p class="kicker">Ranked board</p>
+            <h2>Pre-token protocols</h2>
+            <p id="resultCount" class="result-count">Loading snapshot…</p>
+          </div>
+          <div class="toolbar-actions">
+            <div class="view-switch" role="group" aria-label="Dataset view">
+              <button id="preTokenView" class="active">Pre-token</button>
+              <button id="liveView">Live market</button>
+            </div>
+            <label class="sort-label" for="sort">Sort</label>
+            <select id="sort" class="select-input compact">
+              <option value="value">Implied value</option>
+              <option value="tvl">TVL</option>
+              <option value="growth">7-day growth</option>
+              <option value="confidence">Confidence</option>
+              <option value="age">Age</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="board-table">
+            <thead>
+              <tr>
+                <th class="rank-col">Rank</th>
+                <th>Protocol</th>
+                <th class="number">TVL</th>
+                <th class="number">7d</th>
+                <th class="number">Age</th>
+                <th class="number value-col">Implied FDV</th>
+                <th class="confidence-col">Confidence</th>
+                <th class="action-col"><span class="sr-only">Open</span></th>
+              </tr>
+            </thead>
+            <tbody id="boardBody"></tbody>
+          </table>
+          <div id="emptyState" class="empty-state" hidden>
+            <strong>No protocols match these filters.</strong>
+            <span>Lower the TVL floor or clear the category filter.</span>
+          </div>
+        </div>
+        <div class="board-footer">
+          <span>Source: sealed DefiLlama snapshot</span>
+          <span>Values are model estimates, not financial advice.</span>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <div id="drawerBackdrop" class="drawer-backdrop" hidden></div>
+  <aside id="detailDrawer" class="detail-drawer" aria-hidden="true" aria-label="Protocol detail">
+    <button id="closeDrawer" class="close-button" aria-label="Close detail">×</button>
+    <div id="detailContent"></div>
+  </aside>
+
+  <script src="../data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
