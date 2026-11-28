@@ -223,7 +223,7 @@ h1 { margin: 0; font-family: "Trebuchet MS", "Segoe UI", sans-serif; font-size: 
 .detail-sub { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .detail-value { margin: 25px 0 4px; font-family: "Trebuchet MS", sans-serif; font-size: 48px; line-height: 1; letter-spacing: -1.8px; color: var(--cobalt); }
 .detail-value-label { color: var(--faint); font-size: 11px; }
-.detail-badges { display: flex; gap: 7px; margin: 15px 0 24px; }
+.detail-badges { display: flex; flex-wrap: wrap; gap: 7px; margin: 15px 0 24px; }
 .badge { padding: 4px 8px; border-radius: 6px; background: #f0f3f8; color: var(--muted); font-size: 10px; }
 .badge.watch { background: var(--amber-soft); color: var(--amber); }
 .badge.conf { background: var(--mint-soft); color: var(--mint); }

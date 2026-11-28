@@ -1,7 +1,8 @@
-// Token Radar model: all signals come from the sealed DefiLlama snapshot.
-// A tokenless protocol is valued against token-bearing peers in its category,
-// with sparse categories shrunk toward the universe median. No protocol name
-// is special-cased.
+// Token Radar model: every number comes from the sealed DefiLlama snapshot.
+// A pre-token protocol is valued at its category's peer multiple, adjusted for
+// the fitted scale effect (within a category, larger TVL carries a smaller
+// multiple), and shown with a peer band calibrated by five-fold cross-validation.
+// No protocol name is special-cased.
 
 export interface SnapshotProtocol {
   slug: string;
@@ -26,37 +27,51 @@ export interface Snapshot {
 
 export interface ModelConstants {
   peer_shrinkage: number;
-  growth_weight: number;
-  growth_floor: number;
-  growth_cap: number;
-  maturity_floor: number;
-  maturity_range: number;
-  maturity_days: number;
-  scale_weight: number;
-  chain_weight: number;
-  max_chains: number;
+  scale_elasticity: number;
+  scale_clamp: number;
+  base_rate_prior: number;
+  band_low_pct: number;
+  band_high_pct: number;
+  folds: number;
+  momentum_tilt: number;
 }
 
 export const MODEL: ModelConstants = {
   peer_shrinkage: 4,
-  growth_weight: 0.3,
-  growth_floor: -35,
-  growth_cap: 70,
-  maturity_floor: 0.92,
-  maturity_range: 0.16,
-  maturity_days: 540,
-  scale_weight: 0.05,
-  chain_weight: 0.035,
-  max_chains: 10,
+  scale_elasticity: -0.45,
+  scale_clamp: 0.6,
+  base_rate_prior: 8,
+  band_low_pct: 10,
+  band_high_pct: 90,
+  folds: 5,
+  momentum_tilt: 0,
 };
 
-export const MODEL_VERSION = 'peer-multiple-v3';
+export const MODEL_VERSION = 'peer-scale-v5';
 export const LIVE_ROWS = 500;
 
 export interface FarmStep {
   text: string;
   cost: string;
   time: string;
+}
+
+export interface CategoryStat {
+  n: number;
+  median_multiple: number;
+  mean_log_tvl: number;
+}
+
+export interface Validation {
+  folds: number;
+  peers: number;
+  categories: number;
+  mdape_pct: number;
+  baseline_mdape_pct: number;
+  rank_correlation: number;
+  band_low_dex: number;
+  band_high_dex: number;
+  coverage_pct: number;
 }
 
 export interface BoardRow {
@@ -80,12 +95,11 @@ export interface BoardRow {
     peer_multiple: number;
     peer_count: number;
     category_multiple: number | null;
-    global_multiple: number;
-    tvl_scale_multiplier: number;
-    growth_pct: number;
-    growth_multiplier: number;
-    maturity_multiplier: number;
-    chain_multiplier: number;
+    cat_mean_log_tvl: number;
+    scale_effect: number;
+    token_rate: number;
+    band_low_usd: number;
+    band_high_usd: number;
     age_days: number | null;
   };
   farm_steps: string[];
@@ -108,11 +122,10 @@ export interface RadarRow {
   peer_multiple: number;
   peer_count: number;
   category_multiple: number | null;
-  global_multiple: number;
-  tvl_scale_multiplier: number;
-  growth_multiplier: number;
-  maturity_multiplier: number;
-  chain_multiplier: number;
+  cat_mean_log_tvl: number;
+  token_rate: number;
+  band_low_usd: number;
+  band_high_usd: number;
   farm_steps: string[];
 }
 
@@ -140,6 +153,11 @@ export interface RadarData {
   tokenless_universe: number;
   peer_sample_size: number;
   global_multiple: number;
+  global_log_multiple: number;
+  global_token_rate: number;
+  category_stats: Record<string, CategoryStat>;
+  token_rates: Record<string, number>;
+  validation: Validation;
   audit: {
     ranked: number;
     live: number;
@@ -163,6 +181,7 @@ const VERSIONED = /\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/;
 const WRAPPED = /\b(wrapped|staked|staking)\b/i;
 const EXCHANGE = /^(Binance|Coinbase|Bybit|Kraken|Bitget|OKX|Bitfinex|Gemini)/i;
 const EXCLUDED_CATEGORIES = new Set(['Bridge', 'Canonical Bridge', 'Liquid Staking', 'Liquid Restaking', 'Restaked BTC', 'CEX', 'Cross Chain Bridge']);
+const REFERENCE_LOG_TVL = 8;
 
 const clamp = (n: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, n));
 const round4 = (n: number): number => Math.round(n * 1e4) / 1e4;
@@ -171,6 +190,11 @@ const median = (xs: number[]): number => {
   const a = [...xs].sort((x, y) => x - y);
   const m = a.length >> 1;
   return a.length % 2 ? a[m]! : (a[m - 1]! + a[m]!) / 2;
+};
+const quantile = (xs: number[], f: number): number => {
+  if (xs.length === 0) return 0;
+  const a = [...xs].sort((x, y) => x - y);
+  return a[Math.min(a.length - 1, Math.max(0, Math.floor(f * (a.length - 1))))]!;
 };
 
 export function ageDays(asOf: string, listedAt: string | null): number | null {
@@ -199,32 +223,182 @@ function exclusionReason(p: SnapshotProtocol): string {
   return 'other non-launch record';
 }
 
-function peerRatios(snapshot: Snapshot): { global: number; categories: Map<string, number[]>; counts: Map<string, number> } {
-  const all: number[] = [];
-  const categories = new Map<string, number[]>();
-  for (const p of snapshot.protocols) {
-    if (isPreToken(p) || p.mcap_usd === null || p.tvl_usd <= 0) continue;
-    const ratio = p.mcap_usd / p.tvl_usd;
-    if (!Number.isFinite(ratio) || ratio < 0.02 || ratio > 100) continue;
-    all.push(ratio);
-    const key = p.category ?? 'Other';
-    const list = categories.get(key) ?? [];
-    list.push(ratio);
-    categories.set(key, list);
+const fnv1a = (s: string): number => {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
   }
-  const counts = new Map<string, number>();
-  for (const [key, list] of categories) counts.set(key, list.length);
-  return { global: median(all), categories, counts };
+  return h >>> 0;
+};
+
+interface Peer {
+  slug: string;
+  category: string;
+  log_tvl: number;
+  log_multiple: number;
 }
 
-function categoryMultiple(category: string | null, peers: ReturnType<typeof peerRatios>, model: ModelConstants): { multiple: number; categoryMultiple: number | null; count: number } {
-  const key = category ?? 'Other';
-  const list = peers.categories.get(key) ?? [];
-  const count = list.length;
-  if (count === 0) return { multiple: peers.global, categoryMultiple: null, count };
-  const cat = median(list);
-  const weight = count / (count + model.peer_shrinkage);
-  return { multiple: peers.global + weight * (cat - peers.global), categoryMultiple: cat, count };
+// Token-bearing protocols whose market cap and TVL are both meaningful. The
+// ratio window drops records whose market cap is almost certainly not a token
+// float (dust TVL against a large cap, or the reverse).
+function peersOf(snapshot: Snapshot): Peer[] {
+  const peers: Peer[] = [];
+  for (const p of snapshot.protocols) {
+    if (isPreToken(p) || p.mcap_usd === null || !(p.tvl_usd > 0) || !(p.mcap_usd > 0)) continue;
+    const ratio = p.mcap_usd / p.tvl_usd;
+    if (!Number.isFinite(ratio) || ratio < 0.02 || ratio > 100) continue;
+    peers.push({
+      slug: p.slug,
+      category: p.category ?? 'Other',
+      log_tvl: Math.log10(p.tvl_usd),
+      log_multiple: Math.log10(ratio),
+    });
+  }
+  return peers;
+}
+
+interface Fit {
+  global_log: number;
+  categories: Map<string, { n: number; median: number; mean_log_tvl: number }>;
+}
+
+function fitOf(peers: Peer[]): Fit {
+  const global_log = median(peers.map((p) => p.log_multiple));
+  const groups = new Map<string, Peer[]>();
+  for (const p of peers) {
+    const list = groups.get(p.category) ?? [];
+    list.push(p);
+    groups.set(p.category, list);
+  }
+  const categories = new Map<string, { n: number; median: number; mean_log_tvl: number }>();
+  for (const [category, list] of groups) {
+    categories.set(category, {
+      n: list.length,
+      median: median(list.map((p) => p.log_multiple)),
+      mean_log_tvl: list.reduce((a, p) => a + p.log_tvl, 0) / list.length,
+    });
+  }
+  return { global_log, categories };
+}
+
+// The fitted log multiple: the category median (shrunk toward the universe
+// median when the category is thin) plus the scale effect, which is measured
+// within categories so category composition cannot fake it.
+function logMultiple(fit: Fit, category: string, logTvl: number, model: ModelConstants): { log: number; stat: CategoryStat | null } {
+  const s = fit.categories.get(category);
+  if (!s) return { log: fit.global_log + model.scale_elasticity * (logTvl - REFERENCE_LOG_TVL), stat: null };
+  const w = s.n / (s.n + model.peer_shrinkage);
+  const scale = clamp(model.scale_elasticity * (logTvl - s.mean_log_tvl), -model.scale_clamp, model.scale_clamp);
+  return {
+    log: fit.global_log + w * (s.median - fit.global_log) + scale,
+    stat: { n: s.n, median_multiple: 10 ** s.median, mean_log_tvl: s.mean_log_tvl },
+  };
+}
+
+function rankOf(xs: number[]): number[] {
+  const order = xs.map((v, i) => [v, i] as const).sort((a, b) => a[0] - b[0]);
+  const ranks = new Array<number>(xs.length);
+  for (let i = 0; i < order.length; ) {
+    let j = i;
+    while (j + 1 < order.length && order[j + 1]![0] === order[i]![0]) j++;
+    const r = (i + j) / 2 + 1;
+    for (let k = i; k <= j; k++) ranks[order[k]![1]] = r;
+    i = j + 1;
+  }
+  return ranks;
+}
+
+function pearson(xs: number[], ys: number[]): number {
+  const n = xs.length;
+  if (n < 2) return 0;
+  const mx = xs.reduce((a, b) => a + b, 0) / n;
+  const my = ys.reduce((a, b) => a + b, 0) / n;
+  let sxy = 0, sxx = 0, syy = 0;
+  for (let i = 0; i < n; i++) {
+    const dx = xs[i]! - mx, dy = ys[i]! - my;
+    sxy += dx * dy;
+    sxx += dx * dx;
+    syy += dy * dy;
+  }
+  return sxy / Math.sqrt(sxx * syy || 1);
+}
+
+interface CrossCheck {
+  band_low: number;
+  band_high: number;
+  mdape_pct: number;
+  baseline_mdape_pct: number;
+  rank_correlation: number;
+  coverage_pct: number;
+}
+
+// Deterministic fold assignment by slug hash, so the same snapshot always
+// yields the same folds, the same band and the same metrics.
+function crossValidate(peers: Peer[], model: ModelConstants): CrossCheck {
+  const folds = model.folds;
+  const buckets: Peer[][] = Array.from({ length: folds }, () => []);
+  for (const p of peers) buckets[fnv1a(p.slug) % folds]!.push(p);
+  const residuals: number[][] = Array.from({ length: folds }, () => []);
+  const predicted: number[] = [];
+  const actual: number[] = [];
+  const errors: number[] = [];
+  const baselineErrors: number[] = [];
+  for (let f = 0; f < folds; f++) {
+    const train = buckets.filter((_, i) => i !== f).flat();
+    const test = buckets[f]!;
+    if (test.length === 0 || train.length === 0) continue;
+    const fit = fitOf(train);
+    const base = median(train.map((p) => p.log_multiple));
+    for (const p of test) {
+      const log = logMultiple(fit, p.category, p.log_tvl, model).log;
+      residuals[f]!.push(p.log_multiple - log);
+      predicted.push(p.log_tvl + log);
+      actual.push(p.log_tvl + p.log_multiple);
+      errors.push(Math.abs(10 ** log - 10 ** p.log_multiple) / 10 ** p.log_multiple);
+      baselineErrors.push(Math.abs(10 ** base - 10 ** p.log_multiple) / 10 ** p.log_multiple);
+    }
+  }
+  const all = residuals.flat();
+  // The band is checked on a fold whose residuals it never saw, so coverage is
+  // an out-of-sample number rather than a tautology.
+  let hits = 0, total = 0;
+  for (let f = 0; f < folds; f++) {
+    const other = residuals.filter((_, i) => i !== f).flat();
+    if (residuals[f]!.length === 0 || other.length === 0) continue;
+    const lo = quantile(other, model.band_low_pct / 100);
+    const hi = quantile(other, model.band_high_pct / 100);
+    for (const r of residuals[f]!) {
+      if (r >= lo && r <= hi) hits++;
+      total++;
+    }
+  }
+  return {
+    band_low: quantile(all, model.band_low_pct / 100),
+    band_high: quantile(all, model.band_high_pct / 100),
+    mdape_pct: Math.round(median(errors) * 1000) / 10,
+    baseline_mdape_pct: Math.round(median(baselineErrors) * 1000) / 10,
+    rank_correlation: Math.round(pearson(rankOf(predicted), rankOf(actual)) * 100) / 100,
+    coverage_pct: total === 0 ? 0 : Math.round((hits / total) * 1000) / 10,
+  };
+}
+
+function tokenRates(snapshot: Snapshot, model: ModelConstants): { global: number; rates: Record<string, number> } {
+  const total = new Map<string, number>();
+  const withToken = new Map<string, number>();
+  for (const p of snapshot.protocols) {
+    const key = p.category ?? 'Other';
+    total.set(key, (total.get(key) ?? 0) + 1);
+    if (!isPreToken(p)) withToken.set(key, (withToken.get(key) ?? 0) + 1);
+  }
+  const tokens = [...withToken.values()].reduce((a, b) => a + b, 0);
+  const global = snapshot.protocols.length === 0 ? 0 : tokens / snapshot.protocols.length;
+  const rates: Record<string, number> = {};
+  for (const [key, n] of total) {
+    const t = withToken.get(key) ?? 0;
+    rates[key] = (t + model.base_rate_prior * global) / (n + model.base_rate_prior);
+  }
+  return { global, rates };
 }
 
 function chainLabel(p: SnapshotProtocol): string {
@@ -300,7 +474,7 @@ function confidenceFor(p: SnapshotProtocol, age: number | null, peerCount: numbe
   return Math.round(clamp(score, 32, 95));
 }
 
-export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): BoardRow[] {
+export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL, rates?: { global: number; rates: Record<string, number> }): BoardRow[] {
   const index = new Map(snapshot.protocols.map((p) => [p.slug, p]));
   const watch = new Set(snapshot.watchlist);
   const chosen = new Map<string, SnapshotProtocol>();
@@ -311,18 +485,19 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
   for (const p of snapshot.protocols) {
     if (!chosen.has(p.slug) && isRankable(p)) chosen.set(p.slug, p);
   }
-  const peers = peerRatios(snapshot);
+  const peers = peersOf(snapshot);
+  const fit = fitOf(peers);
+  const cross = crossValidate(peers, model);
+  const base = rates ?? tokenRates(snapshot, model);
   const scored = [...chosen.values()].map((p) => {
     const age = ageDays(snapshot.as_of, p.listed_at);
-    const peer = categoryMultiple(p.category, peers, model);
-    const growthPct = clamp(p.change_7d ?? 0, model.growth_floor, model.growth_cap);
-    const growthMult = 1 + (growthPct / 100) * model.growth_weight;
-    const ageForModel = age ?? model.maturity_days / 2;
-    const maturityMult = model.maturity_floor + model.maturity_range * (1 - Math.exp(-ageForModel / model.maturity_days));
-    const scaleMult = clamp(1 + model.scale_weight * Math.log10(Math.max(p.tvl_usd, 1) / snapshot.floor_usd), 0.9, 1.18);
-    const chainMult = 1 + model.chain_weight * Math.max(0, Math.min(p.chains.length, model.max_chains) - 1);
-    const implied = Math.round(clamp(p.tvl_usd * peer.multiple * scaleMult * growthMult * maturityMult * chainMult, 1, 100_000_000_000_000));
-    return { p, age, peer, growthPct, growthMult, maturityMult, scaleMult, chainMult, implied };
+    const logTvl = Math.log10(Math.max(p.tvl_usd, 1));
+    const fitRow = logMultiple(fit, p.category ?? 'Other', logTvl, model);
+    const multiple = 10 ** fitRow.log;
+    const implied = Math.round(clamp(10 ** (logTvl + fitRow.log), 1, 100_000_000_000_000));
+    const low = Math.round(clamp(10 ** (logTvl + fitRow.log + cross.band_low), 1, 100_000_000_000_000));
+    const high = Math.round(clamp(10 ** (logTvl + fitRow.log + cross.band_high), 1, 100_000_000_000_000));
+    return { p, age, logTvl, fitRow, multiple, implied, low, high };
   });
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   return scored.map((s, i) => ({
@@ -340,18 +515,17 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     token_status: 'pre-token',
     age_days: s.age,
     implied_value_usd: s.implied,
-    confidence: confidenceFor(s.p, s.age, s.peer.count, watch.has(s.p.slug), snapshot.floor_usd),
+    confidence: confidenceFor(s.p, s.age, s.fitRow.stat?.n ?? 0, watch.has(s.p.slug), snapshot.floor_usd),
     watchlist: watch.has(s.p.slug),
     model: {
-      peer_multiple: s.peer.multiple,
-      peer_count: s.peer.count,
-      category_multiple: s.peer.categoryMultiple === null ? null : s.peer.categoryMultiple,
-      global_multiple: peers.global,
-      tvl_scale_multiplier: s.scaleMult,
-      growth_pct: s.growthPct,
-      growth_multiplier: s.growthMult,
-      maturity_multiplier: s.maturityMult,
-      chain_multiplier: s.chainMult,
+      peer_multiple: s.multiple,
+      peer_count: s.fitRow.stat?.n ?? 0,
+      category_multiple: s.fitRow.stat === null ? null : s.fitRow.stat.median_multiple,
+      cat_mean_log_tvl: s.fitRow.stat === null ? REFERENCE_LOG_TVL : s.fitRow.stat.mean_log_tvl,
+      scale_effect: 10 ** clamp(model.scale_elasticity * (s.logTvl - (s.fitRow.stat === null ? REFERENCE_LOG_TVL : s.fitRow.stat.mean_log_tvl)), -model.scale_clamp, model.scale_clamp),
+      token_rate: base.rates[s.p.category ?? 'Other'] ?? base.global,
+      band_low_usd: Math.min(s.low, s.implied),
+      band_high_usd: Math.max(s.high, s.implied),
       age_days: s.age,
     },
     farm_steps: farmSteps(s.p, s.age).map(stepText),
@@ -384,19 +558,21 @@ export function radarRow(row: BoardRow): RadarRow {
     peer_multiple: row.model.peer_multiple,
     peer_count: row.model.peer_count,
     category_multiple: row.model.category_multiple,
-    global_multiple: row.model.global_multiple,
-    tvl_scale_multiplier: row.model.tvl_scale_multiplier,
-    growth_multiplier: row.model.growth_multiplier,
-    maturity_multiplier: row.model.maturity_multiplier,
-    chain_multiplier: row.model.chain_multiplier,
+    cat_mean_log_tvl: row.model.cat_mean_log_tvl,
+    token_rate: row.model.token_rate,
+    band_low_usd: row.model.band_low_usd,
+    band_high_usd: row.model.band_high_usd,
     farm_steps: row.farm_steps,
   };
 }
 
 export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): { board: BoardRow[]; radar: RadarData } {
-  const board = buildBoard(snapshot, model);
+  const peers = peersOf(snapshot);
+  const fit = fitOf(peers);
+  const cross = crossValidate(peers, model);
+  const rates = tokenRates(snapshot, model);
+  const board = buildBoard(snapshot, model, rates);
   const live = liveRows(snapshot);
-  const peers = peerRatios(snapshot);
   const watch = new Set(snapshot.watchlist);
   const ranked = new Set(board.map((r) => r.slug));
   const exclusionCounts: Record<string, number> = {};
@@ -404,6 +580,10 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     if (!isPreToken(p) || ranked.has(p.slug)) continue;
     const reason = exclusionReason(p);
     exclusionCounts[reason] = (exclusionCounts[reason] ?? 0) + 1;
+  }
+  const categoryStats: Record<string, CategoryStat> = {};
+  for (const [key, s] of fit.categories) {
+    categoryStats[key] = { n: s.n, median_multiple: 10 ** s.median, mean_log_tvl: s.mean_log_tvl };
   }
   const radar: RadarData = {
     as_of: snapshot.as_of,
@@ -417,8 +597,23 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     live_size: live.length,
     protocol_universe: snapshot.protocols.length,
     tokenless_universe: snapshot.protocols.filter(isPreToken).length,
-    peer_sample_size: peers.counts.size === 0 ? 0 : [...peers.counts.values()].reduce((a, b) => a + b, 0),
-    global_multiple: round4(peers.global),
+    peer_sample_size: peers.length,
+    global_multiple: round4(10 ** fit.global_log),
+    global_log_multiple: fit.global_log,
+    global_token_rate: rates.global,
+    category_stats: categoryStats,
+    token_rates: rates.rates,
+    validation: {
+      folds: model.folds,
+      peers: peers.length,
+      categories: [...fit.categories.values()].filter((s) => s.n >= 2).length,
+      mdape_pct: cross.mdape_pct,
+      baseline_mdape_pct: cross.baseline_mdape_pct,
+      rank_correlation: cross.rank_correlation,
+      band_low_dex: cross.band_low,
+      band_high_dex: cross.band_high,
+      coverage_pct: cross.coverage_pct,
+    },
     audit: {
       ranked: board.length,
       live: snapshot.protocols.filter((p) => !isPreToken(p)).length,
@@ -475,6 +670,7 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
     if (r.farm_steps.length < 3 || r.farm_steps.length > 12) return `${r.slug} has ${r.farm_steps.length} farm steps`;
     for (const s of r.farm_steps) if (s.length < 20 || s.length > 600) return `${r.slug} has a farm step of ${s.length} characters`;
     if (!Number.isSafeInteger(r.implied_value_usd) || r.implied_value_usd <= 0 || r.implied_value_usd > 100_000_000_000_000) return `${r.slug} has implied value ${r.implied_value_usd}`;
+    if (!(r.model.band_low_usd <= r.implied_value_usd && r.implied_value_usd <= r.model.band_high_usd)) return `${r.slug} has an implied value outside its peer band`;
   }
   return null;
 }

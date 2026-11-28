@@ -70,5 +70,5 @@ writeFileSync(join(out, 'dossier.json'), buildDossier(out, {
 }));
 process.stdout.write(
   `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} watchlist, ${board.length} ranked rows\n` +
-  `token radar: peer median ${radar.global_multiple.toFixed(3)}x from ${radar.peer_sample_size} observations\n`,
+  `token radar: fit ${radar.validation.mdape_pct}% held-out error, band covers ${radar.validation.coverage_pct}% of ${radar.peer_sample_size} peers\n`,
 );

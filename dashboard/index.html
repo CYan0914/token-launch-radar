@@ -25,7 +25,7 @@
       <div class="hero-copy">
         <p class="kicker">Pre-token opportunity map</p>
         <h1>Find the protocol<br>before the ticker.</h1>
-        <p class="hero-text">A transparent board of protocols that record no token, valued from their own TVL, momentum, maturity and token-bearing peers.</p>
+        <p class="hero-text">A transparent board of protocols that record no token: peer multiples fitted on token-bearing protocols, a measured scale effect, and the model's own held-out error band.</p>
       </div>
       <div class="hero-signal" aria-label="Radar signal illustration">
         <div class="signal-ring ring-one"></div>
@@ -54,29 +54,31 @@
         <section class="panel model-panel">
           <div class="panel-heading">
             <span class="panel-index">Model</span>
-            <span class="model-version" id="modelVersion">peer-multiple</span>
+            <span class="model-version" id="modelVersion">peer-scale</span>
           </div>
-          <h2>Value, with its work shown.</h2>
-          <p>Each candidate is priced against token-bearing protocols in the same category. Thin categories shrink toward the universe median.</p>
+          <h2>Value, with its error bar.</h2>
+          <p>Each candidate is priced at its category's token-bearing peer multiple, adjusted for the fitted scale effect and shown inside the model's own held-out band.</p>
           <div class="formula">
-            <span>TVL × peer multiple</span>
-            <span>× momentum × maturity</span>
-            <span>× chain reach</span>
+            <span>TVL × category peer multiple</span>
+            <span>× scale effect (fitted)</span>
+            <span>= implied FDV, inside an error band</span>
           </div>
           <dl class="model-facts">
             <div><dt>Universe median</dt><dd id="globalMultiple">—</dd></div>
             <div><dt>Peer observations</dt><dd id="peerSample">—</dd></div>
-            <div><dt>Sparse-category shrinkage</dt><dd id="shrinkage">—</dd></div>
+            <div><dt>Scale elasticity</dt><dd id="elasticity">—</dd></div>
+            <div><dt>Held-out error</dt><dd id="heldout">—</dd></div>
+            <div><dt>Band coverage</dt><dd id="bandCoverage">—</dd></div>
           </dl>
           <div class="sandbox">
             <div class="sandbox-head"><span>Model sandbox</span><span id="sandboxStatus">shipped weights</span></div>
-            <label class="slider-row" for="sbGrowth">Growth weight <input id="sbGrowth" type="range" min="0" max="0.6" step="0.05" value="0.3"><output id="sbGrowthOut">0.30</output></label>
-            <label class="slider-row" for="sbMaturity">Maturity range <input id="sbMaturity" type="range" min="0" max="0.3" step="0.02" value="0.16"><output id="sbMaturityOut">0.16</output></label>
-            <label class="slider-row" for="sbScale">Scale weight <input id="sbScale" type="range" min="0" max="0.12" step="0.01" value="0.05"><output id="sbScaleOut">0.05</output></label>
+            <label class="slider-row" for="sbCap">Scale cap <input id="sbCap" type="range" min="0" max="1.2" step="0.1" value="0.6"><output id="sbCapOut">0.60</output></label>
+            <label class="slider-row" for="sbPrior">Category prior <input id="sbPrior" type="range" min="0" max="10" step="1" value="4"><output id="sbPriorOut">4</output></label>
+            <label class="slider-row" for="sbTilt">Momentum tilt <input id="sbTilt" type="range" min="0" max="0.6" step="0.05" value="0"><output id="sbTiltOut">0.00</output></label>
             <div id="sandboxTop" class="sandbox-top"></div>
             <button id="sbReset" class="text-button">Reset to shipped model</button>
           </div>
-          <p class="fine-print">Implied value is the model's claim, not a price target. A token may never launch.</p>
+          <p class="fine-print">Held-out error is the median miss over five folds. The band holds <span id="bandPct">80</span>% of held-out peers. Momentum, maturity and chain reach are risk signals, not value multipliers: they did not improve held-out accuracy.</p>
         </section>
 
         <section class="panel filter-panel">

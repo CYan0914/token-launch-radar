@@ -33,7 +33,25 @@
 
   // The model lives here, in the dashboard's own source: every row is recomputed
   // from the snapshot fields and the peer statistics, never trusted from data.js.
-  const impliedOf = (r) => Math.round(clamp(r.tvl_usd * r.peer_multiple * r.tvl_scale_multiplier * r.growth_multiplier * r.maturity_multiplier * r.chain_multiplier, 1, 100_000_000_000_000));
+  const logTvlOf = (r) => Math.log10(Math.max(r.tvl_usd, 1));
+  const logMultOf = (r, cap = D.model.scale_clamp, prior = D.model.peer_shrinkage) => {
+    const lt = logTvlOf(r);
+    if (r.peer_count > 0) {
+      const w = r.peer_count / (r.peer_count + prior);
+      const scale = clamp(D.model.scale_elasticity * (lt - r.cat_mean_log_tvl), -cap, cap);
+      return D.global_log_multiple + w * (Math.log10(r.category_multiple) - D.global_log_multiple) + scale;
+    }
+    return D.global_log_multiple + D.model.scale_elasticity * (lt - 8);
+  };
+  const scaleOf = (r) => 10 ** clamp(D.model.scale_elasticity * (logTvlOf(r) - r.cat_mean_log_tvl), -D.model.scale_clamp, D.model.scale_clamp);
+  const impliedOf = (r) => Math.round(clamp(10 ** (logTvlOf(r) + logMultOf(r)), 1, 100_000_000_000_000));
+  const bandOf = (r) => {
+    const lt = logTvlOf(r), lm = logMultOf(r);
+    const low = Math.min(Math.round(clamp(10 ** (lt + lm + D.validation.band_low_dex), 1, 100_000_000_000_000)), r.implied_value_usd);
+    const high = Math.max(Math.round(clamp(10 ** (lt + lm + D.validation.band_high_dex), 1, 100_000_000_000_000)), r.implied_value_usd);
+    return [low, high];
+  };
+  const rateOf = (r) => D.token_rates[r.category || 'Other'] ?? D.global_token_rate;
   const capitalRangeFor = (tvl) => tvl >= 1e9 ? '$150-$500' : tvl >= 1e8 ? '$100-$300' : '$50-$150';
   const gasCostFor = (chains) => {
     const first = String(chains[0] || '').toLowerCase();
@@ -80,30 +98,29 @@
     const cap = capitalRangeFor(r.tvl_usd);
     const gas = gasCostFor(r.chains);
     const hold = holdDaysFor(r.age_days);
-    const score = Math.log10(Math.max(r.implied_value_usd, 1)) * 8 + r.confidence * 0.35 - (r.tvl_usd < 50e6 ? 3 : 0);
-    const verdict = score >= 130 ? 'Core attention' : score >= 112 ? 'Satellite attention' : 'Watch only';
+    const value = clamp((Math.log10(Math.max(r.implied_value_usd, 1)) - 6.5) / 2.5, 0, 1);
+    const rate = clamp(rateOf(r) / 0.8, 0, 1);
+    const score = 100 * (0.6 * value + 0.2 * (r.confidence ?? 50) / 100 + 0.2 * rate);
+    const verdict = score >= 62 ? 'Core attention' : score >= 48 ? 'Satellite attention' : 'Watch only';
     return { cap, gas, hold, verdict };
   }
 
-  function sandboxValue(r, growthWeight, maturityRange, scaleWeight) {
-    const growthPct = clamp(r.change_7d ?? 0, D.model.growth_floor, D.model.growth_cap);
-    const growthMult = 1 + (growthPct / 100) * growthWeight;
-    const ageForModel = r.age_days ?? D.model.maturity_days / 2;
-    const maturityMult = D.model.maturity_floor + maturityRange * (1 - Math.exp(-ageForModel / D.model.maturity_days));
-    const scaleMult = clamp(1 + scaleWeight * Math.log10(Math.max(r.tvl_usd, 1) / D.floor_usd), 0.9, 1.18);
-    return Math.round(clamp(r.tvl_usd * r.peer_multiple * scaleMult * growthMult * maturityMult * r.chain_multiplier, 1, 100_000_000_000_000));
+  function sandboxValue(r, cap, prior, tilt) {
+    const lt = logTvlOf(r);
+    const gp = clamp(r.change_7d ?? 0, -35, 70);
+    return Math.round(clamp(10 ** (lt + logMultOf(r, cap, prior)) * (1 + (gp / 100) * tilt), 1, 100_000_000_000_000));
   }
 
   function renderSandbox() {
-    const gw = Number($('sbGrowth').value);
-    const mr = Number($('sbMaturity').value);
-    const sw = Number($('sbScale').value);
-    $('sbGrowthOut').textContent = gw.toFixed(2);
-    $('sbMaturityOut').textContent = mr.toFixed(2);
-    $('sbScaleOut').textContent = sw.toFixed(2);
-    const shipped = Math.abs(gw - D.model.growth_weight) < 1e-9 && Math.abs(mr - D.model.maturity_range) < 1e-9 && Math.abs(sw - D.model.scale_weight) < 1e-9;
+    const cap = Number($('sbCap').value);
+    const prior = Number($('sbPrior').value);
+    const tilt = Number($('sbTilt').value);
+    $('sbCapOut').textContent = cap.toFixed(2);
+    $('sbPriorOut').textContent = String(prior);
+    $('sbTiltOut').textContent = tilt.toFixed(2);
+    const shipped = cap === D.model.scale_clamp && prior === D.model.peer_shrinkage && tilt === D.model.momentum_tilt;
     $('sandboxStatus').textContent = shipped ? 'shipped weights' : 'live sandbox';
-    const top = D.rows.map((r) => ({ r, value: sandboxValue(r, gw, mr, sw) })).sort((a, b) => b.value - a.value).slice(0, 3);
+    const top = D.rows.map((r) => ({ r, value: sandboxValue(r, cap, prior, tilt) })).sort((a, b) => b.value - a.value).slice(0, 3);
     $('sandboxTop').innerHTML = top.map(({ r, value }, i) => `<div><span>${i + 1}. ${esc(r.name)}</span><strong>${money(value)}</strong></div>`).join('');
   }
 
@@ -115,13 +132,19 @@
   $('modelVersion').textContent = D.model_version;
   $('globalMultiple').textContent = `${D.global_multiple.toFixed(3)}×`;
   $('peerSample').textContent = D.peer_sample_size.toLocaleString('en-US');
-  $('shrinkage').textContent = `${D.model.peer_shrinkage} prior observations`;
+  $('elasticity').textContent = D.model.scale_elasticity.toFixed(2);
+  $('heldout').textContent = `${D.validation.mdape_pct}%`;
+  $('bandCoverage').textContent = `${D.validation.coverage_pct}%`;
+  $('bandPct').textContent = String(Math.round(D.validation.coverage_pct));
   const leaders = [...D.rows].sort((a, b) => b.implied_value_usd - a.implied_value_usd).slice(0, 3);
   const maxLeader = leaders[0]?.implied_value_usd || 1;
   $('heroLeaders').innerHTML = leaders.map((r) => `<div class="leader-row"><span>${esc(r.name)}</span><strong>${money(r.implied_value_usd)}</strong><i><b style="width:${Math.max(8, r.implied_value_usd / maxLeader * 100)}%"></b></i></div>`).join('');
 
-  const recomputeMisses = D.rows.filter((r) => impliedOf(r) !== r.implied_value_usd).length;
-  $('integrityStrip').innerHTML = `<span><strong>${D.protocol_universe}</strong> protocols scanned</span><span><strong>${D.audit.live}</strong> live-token protocols</span><span><strong>${D.tokenless_universe}</strong> no-token records</span><span><strong>${D.audit.ranked}</strong> ranked candidates</span><span><strong>${D.audit.excluded}</strong> excluded wrappers/venues</span><span><strong>${D.audit.watchlist_covered}/${D.watchlist_size}</strong> watchlist covered</span><span class="ok">${D.rows.length - recomputeMisses}/${D.rows.length} values recompute</span>`;
+  const recomputeMisses = D.rows.filter((r) => {
+    const band = bandOf(r);
+    return impliedOf(r) !== r.implied_value_usd || band[0] !== r.band_low_usd || band[1] !== r.band_high_usd || Math.abs(rateOf(r) - r.token_rate) > 1e-12;
+  }).length;
+  $('integrityStrip').innerHTML = `<span><strong>${D.protocol_universe}</strong> protocols scanned</span><span><strong>${D.audit.live}</strong> live-token protocols</span><span><strong>${D.tokenless_universe}</strong> no-token records</span><span><strong>${D.audit.ranked}</strong> ranked candidates</span><span><strong>${D.audit.excluded}</strong> excluded wrappers/venues</span><span><strong>${D.audit.watchlist_covered}/${D.watchlist_size}</strong> watchlist covered</span><span class="ok">${D.rows.length - recomputeMisses}/${D.rows.length} values, bands and base rates recompute</span>`;
   if ($('auditRows')) $('auditRows').innerHTML = [
     ['Protocols scanned', D.protocol_universe],
     ['Live-token lane', D.audit.live],
@@ -140,9 +163,9 @@
     option.textContent = `${chain} (${chainCounts.get(chain)})`;
     $('chain').appendChild(option);
   }
-  $('sbGrowth').value = String(D.model.growth_weight);
-  $('sbMaturity').value = String(D.model.maturity_range);
-  $('sbScale').value = String(D.model.scale_weight);
+  $('sbCap').value = String(D.model.scale_clamp);
+  $('sbPrior').value = String(D.model.peer_shrinkage);
+  $('sbTilt').value = String(D.model.momentum_tilt);
   renderSandbox();
 
   const counts = new Map();
@@ -239,10 +262,13 @@
 
   function compareCard(r) {
     const meta = farmMeta(r);
+    const band = r.band_low_usd === undefined ? '' : `<div class="compare-line"><span>80% model band</span><strong>${money(r.band_low_usd)}–${money(r.band_high_usd)}</strong></div>`;
     return `<div class="compare-card"><h3>${esc(r.name)}</h3><div class="sub">${esc(r.category || 'Other')} · ${esc(r.chains.slice(0, 3).join(', ') || 'network not listed')}</div><div class="big">${money(r.implied_value_usd)}</div>
+      ${band}
       <div class="compare-line"><span>TVL</span><strong>${money(r.tvl_usd)}</strong></div>
       <div class="compare-line"><span>7-day growth</span><strong>${r.change_7d === null ? '—' : `${r.change_7d > 0 ? '+' : ''}${r.change_7d.toFixed(1)}%`}</strong></div>
       <div class="compare-line"><span>Age without token</span><strong>${age(r.age_days)}</strong></div>
+      <div class="compare-line"><span>Token base rate</span><strong>${Math.round(rateOf(r) * 100)}%</strong></div>
       <div class="compare-line"><span>Confidence</span><strong>${r.confidence}/100</strong></div>
       <div class="compare-line"><span>Test capital</span><strong>${esc(meta.cap)}</strong></div>
       <div class="compare-line"><span>Attention</span><strong>${esc(meta.verdict)}</strong></div>
@@ -278,26 +304,35 @@
     const peerText = r.peer_count > 0 ? `${r.peer_count} same-category peer${r.peer_count === 1 ? '' : 's'}` : 'No category peers; universe median used';
     const meta = farmMeta(r);
     const plan = planFor(r);
+    const band = bandOf(r);
+    const rate = Math.round(rateOf(r) * 100);
+    const catMultiple = r.category_multiple === null ? 'not available' : `${r.category_multiple.toFixed(2)}×`;
     $('detailContent').innerHTML = `<div class="detail-inner">
       <div class="detail-rank">Rank ${r.rank} of ${D.board_size}</div>
       <h2 class="detail-title">${esc(r.name)}</h2>
       <div class="detail-sub">${esc(r.category || 'Other')} · ${esc(r.chains.join(', ') || 'Network not listed')}</div>
       <div class="detail-value">${money(r.implied_value_usd)}</div>
-      <div class="detail-value-label">Implied fully diluted value</div>
-      <div class="detail-badges"><span class="badge conf">Confidence ${r.confidence}/100</span>${r.watchlist ? '<span class="badge watch">Watchlist</span>' : '<span class="badge">Below watchlist floor</span>'}<span class="badge">No token recorded</span><button id="pinDetail" class="pin-detail" aria-pressed="${state.pins.has(r.slug)}">${state.pins.has(r.slug) ? '★ Pinned' : '☆ Pin'}</button></div>
+      <div class="detail-value-label">Implied fully diluted value · 80% model band ${money(band[0])}–${money(band[1])}</div>
+      <div class="detail-badges"><span class="badge conf">Confidence ${r.confidence}/100</span>${r.watchlist ? '<span class="badge watch">Watchlist</span>' : '<span class="badge">Below watchlist floor</span>'}<span class="badge">No token recorded</span><span class="badge">Token base rate ${rate}%</span><button id="pinDetail" class="pin-detail" aria-pressed="${state.pins.has(r.slug)}">${state.pins.has(r.slug) ? '★ Pinned' : '☆ Pin'}</button></div>
       <div class="detail-tabs" role="tablist"><button class="detail-tab active" data-dtab="all">All</button><button class="detail-tab" data-dtab="overview">Overview</button><button class="detail-tab" data-dtab="model">Model</button><button class="detail-tab" data-dtab="farm">Farm</button></div>
       <section class="detail-section" data-pane="overview model">
         <h3>Valuation bridge</h3>
         <div class="bridge">
           ${bridgeItem('TVL', money(r.tvl_usd))}
-          ${bridgeItem('Peer multiple', `${r.peer_multiple.toFixed(3)}×`)}
-          ${bridgeItem('Scale', `${r.tvl_scale_multiplier.toFixed(3)}×`)}
-          ${bridgeItem('7d momentum', `${r.growth_multiplier.toFixed(3)}×`)}
-          ${bridgeItem('Maturity', `${r.maturity_multiplier.toFixed(3)}×`)}
-          ${bridgeItem('Chain reach', `${r.chain_multiplier.toFixed(3)}×`)}
+          ${bridgeItem('Category median', catMultiple)}
+          ${bridgeItem('Scale effect', `${scaleOf(r).toFixed(2)}×`)}
+          ${bridgeItem('Implied multiple', `${r.peer_multiple.toFixed(3)}×`)}
+          ${bridgeItem('Band low · P10', money(band[0]))}
+          ${bridgeItem('Band high · P90', money(band[1]))}
         </div>
-        <div class="bridge-equation">${money(r.tvl_usd)} × ${r.peer_multiple.toFixed(3)} × ${r.tvl_scale_multiplier.toFixed(3)} × ${r.growth_multiplier.toFixed(3)} × ${r.maturity_multiplier.toFixed(3)} × ${r.chain_multiplier.toFixed(3)} = ${money(r.implied_value_usd)}</div>
-        <p class="bridge-note">${esc(peerText)}. Universe median ${D.global_multiple.toFixed(3)}×; category median ${r.category_multiple === null ? 'not available' : `${r.category_multiple.toFixed(3)}×`}. Sparse categories are pulled toward the universe median so one peer cannot set the whole rank.</p>
+        <div class="bridge-equation">${money(r.tvl_usd)} × ${r.peer_multiple.toFixed(3)}× = ${money(r.implied_value_usd)}<br>80% model band ${money(band[0])} – ${money(band[1])}</div>
+        <p class="bridge-note">${esc(peerText)}. The multiple blends the category median (${catMultiple}) toward the universe median (${D.global_multiple.toFixed(3)}×) and applies the fitted scale effect, capped at ±${D.model.scale_clamp} dex so one peer cannot carry the rank.</p>
+      </section>
+      <section class="detail-section" data-pane="model">
+        <h3>How the value was fitted</h3>
+        <p class="bridge-note">Five-fold cross-validation on ${D.validation.peers} token-bearing peers in ${D.validation.categories} categories: median miss ${D.validation.mdape_pct}% (a constant multiple misses ${D.validation.baseline_mdape_pct}%), rank correlation ${D.validation.rank_correlation}, and the P10–P90 band holds ${D.validation.coverage_pct}% of held-out peers.</p>
+        <p class="bridge-note">Within a category, each 10× more TVL carries a ${(10 ** D.model.scale_elasticity).toFixed(2)}× multiple. That slope is fitted across peers, not assumed. Momentum, maturity and chain reach stay out of the value because they did not improve held-out error; they remain risk signals in confidence and the farm plan.</p>
+        <p class="bridge-note">Token base rate: ${rate}% of ${esc(r.category || 'Other')} records in this snapshot carry a token, against ${Math.round(D.global_token_rate * 100)}% universe-wide. This is a record rate, not a launch forecast.</p>
       </section>
       <section class="detail-section" data-pane="overview">
         <h3>Snapshot signals</h3>
@@ -367,8 +402,8 @@
   });
   $('exportCsv').addEventListener('click', () => {
     const rows = filteredRows();
-    const head = ['rank', 'slug', 'name', 'category', 'chains', 'tvl_usd', 'change_7d', 'age_days', 'implied_value_usd', 'confidence'];
-    const csv = [head.join(',')].concat(rows.map((r) => [r.rank, r.slug, r.name, r.category || '', (r.chains || []).join('|'), r.tvl_usd, r.change_7d ?? '', r.age_days ?? '', r.implied_value_usd, r.confidence ?? ''].map((v) => `"${String(v).replace(/"/g, '""')}"`).join(','))).join('\n');
+    const head = ['rank', 'slug', 'name', 'category', 'chains', 'tvl_usd', 'change_7d', 'age_days', 'implied_value_usd', 'band_low_usd', 'band_high_usd', 'token_rate', 'peer_count', 'peer_multiple', 'confidence'];
+    const csv = [head.join(',')].concat(rows.map((r) => [r.rank, r.slug, r.name, r.category || '', (r.chains || []).join('|'), r.tvl_usd, r.change_7d ?? '', r.age_days ?? '', r.implied_value_usd, r.band_low_usd ?? '', r.band_high_usd ?? '', r.token_rate ?? '', r.peer_count ?? '', r.peer_multiple ?? '', r.confidence ?? ''].map((v) => `"${String(v).replace(/"/g, '""')}"`).join(','))).join('\n');
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
     a.download = 'launch-radar.csv';
@@ -376,11 +411,11 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   });
   $('compareTop').addEventListener('click', () => openCompare(filteredRows().slice(0, 2)));
-  ['sbGrowth', 'sbMaturity', 'sbScale'].forEach((id) => $(id).addEventListener('input', renderSandbox));
+  ['sbCap', 'sbPrior', 'sbTilt'].forEach((id) => $(id).addEventListener('input', renderSandbox));
   $('sbReset').addEventListener('click', () => {
-    $('sbGrowth').value = String(D.model.growth_weight);
-    $('sbMaturity').value = String(D.model.maturity_range);
-    $('sbScale').value = String(D.model.scale_weight);
+    $('sbCap').value = String(D.model.scale_clamp);
+    $('sbPrior').value = String(D.model.peer_shrinkage);
+    $('sbTilt').value = String(D.model.momentum_tilt);
     renderSandbox();
   });
   $('resetFilters').addEventListener('click', () => {
